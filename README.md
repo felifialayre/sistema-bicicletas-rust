@@ -7,7 +7,7 @@
 | Integrante | Padrón |
 |------------|--------|
 | Juana Segura| 111805|
-| Diego Cortéz| 111753|
+| Diego Cortez| 111753|
 | Felipe Fialayre|112202|
 
 
@@ -18,7 +18,7 @@ El sistema modela una red de estaciones de bicicletas distribuidas a lo largo de
 
 El diseño utiliza principalmente dos herramientas de concurrencia distribuida:
 
-- **Algoritmo Bully** para la elección del nodo líder dentro del clúster de coordinadores.
+- **Algoritmo Bully** para la elección del n    odo líder dentro del clúster de coordinadores.
 - **Exclusión mutua distribuida centralizada** sobre el log global de operaciones: el líder del clúster actúa como árbitro de un lock único, y las estaciones piden el lock para poder leer-modificar-escribir el estado global.
 
 A continuación se desarrolla en profundidad el diseño propuesto
