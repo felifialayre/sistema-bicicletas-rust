@@ -892,6 +892,44 @@ struct InfoEstacionDisponibilidad {
   - Si `cola_espera` no está vacía, destrae el siguiente y le envía `RespuestaLockLog { otorgado: true, estado_actual }`.
 - **Timeout de lock huérfano**: el líder revisa periódicamente si `lock_holder.timestamp_otorgado` lleva más de `T_lock_max` segundos. En ese caso, asume que la estación cayó con el lock tomado y lo libera unilateralmente, pasando el turno al siguiente en la cola.
 
+#### Comportamiento del `GestorRegistro` (solo activo cuando rol == Lider)
+
+- Al recibir `RegistrarEstacion { estacion_id, coordenadas, addr_tcp }`:
+  - Si `estacion_id` ya estaba en `estaciones_registradas`, actualiza la entrada (puede ser una estación que se reinició y cambió de addr).
+  - Si es nueva, la agrega al mapa.
+  - Calcula qué estaciones existentes son vecinas (distancia ≤ `radio_vecindad_km`).
+  - Envía `NuevaEstacionVecina { ... }` a cada vecina existente.
+  - Responde a la estación recién registrada con `VecinasExistentes { vecinas: [...] }` (las que están dentro del radio).
+  - Empuja el cambio al `GestorLider` para que lo replique a la réplica.
+- Al recibir un pedido de `GestorConsultasApp` (`obtener_estaciones_en_radio { coordenadas, radio_km }`): devuelve la lista de `InfoEstacionRegistrada` cuya distancia a las coordenadas dadas es ≤ `radio_km`.
+- Al recibir del `GestorLider` un `SyncRegistro { estaciones_registradas }`: reemplaza su mapa por el recibido (este es el caso cuando este nodo recién pasó a ser réplica o líder y necesita ponerse al día).
+
+#### Comportamiento del `GestorConsultasApp` (solo activo cuando rol == Lider)
+
+- Al recibir `ConsultarDisponibilidadCercana { usuario_id, coordenadas, radio_km }` desde una app:
+  - Genera un `consulta_id` único (`"{usuario_id}-{timestamp}"`).
+  - Le pide al `GestorRegistro` la lista de estaciones en ese radio.
+  - Por cada estación, envía `ConsultarEstado { consulta_id }` a su `addr_tcp` vía TCP.
+  - Crea una entrada en `consultas_en_curso[consulta_id] = ConsultaPendiente { addr_tcp_app, respuestas_esperadas: {ids}, respuestas_recibidas: [], deadline: ahora + T_consulta_max }`.
+- Al recibir `RespuestaConsultaEstado { consulta_id, estado_propio, estado_vecinos }` de una estación:
+  - Busca la consulta en `consultas_en_curso`. Si no existe (timeout previo), descarta.
+  - Agrega `estado_propio` y los `estado_vecinos` a `respuestas_recibidas` (mergeando por `estacion_id` para evitar duplicados — un mismo estado de una estación puede llegar como "propio" de una respuesta y como "vecino" de otra).
+  - Saca al emisor de `respuestas_esperadas`.
+  - Si `respuestas_esperadas` quedó vacío: responde inmediatamente `RespuestaDisponibilidadCercana { estaciones: respuestas_recibidas }` a la app y borra la entrada.
+- **Timeout de consulta**: cada `T_consulta_check` segundos revisa `consultas_en_curso`. Si alguna pasó su `deadline`, responde a la app con lo que tenga acumulado hasta el momento (omite las estaciones que nunca respondieron) y borra la entrada.
+
+#### Comportamiento del `GestorLider` (siempre activo en todos los nodos)
+
+- Al recibir `QuienEsLider` (de cualquier proceso): responde `InfoLider { id_lider, addr_tcp_lider }` con el líder actual conocido (cualquier nodo del clúster sabe quién es).
+- **Heartbeat al líder** (cuando rol ≠ Lider): cada `T_heartbeat` segundos envía un ping TCP al líder. Si pasan `T_heartbeat_max` segundos sin respuesta, considera al líder caído e inicia Bully.
+- **Algoritmo Bully**:
+  - Al detectar caída del líder, envía `Eleccion { id_nodo: id_propio }` a los nodos con ID mayor.
+  - Al recibir `Eleccion { id_nodo }` de un nodo con ID menor, responde `Ok` y comienza su propia elección hacia nodos con ID > id_propio.
+  - Si no recibe ningún `Ok` en `T_eleccion` segundos, se autoproclama líder: actualiza `rol = Lider`, envía `Coordinador { id_lider, addr_tcp }` a todos los demás nodos y a las estaciones conectadas, y dispara la recuperación de estado.
+- **Recuperación de estado al convertirse en líder**: envía `PedirLogCompleto` a cada uno de los otros nodos. Recibe `LogCompleto { entradas }`, hace merge por `operacion_id` y empuja el resultado a su `GestorLog` y `GestorRegistro` locales vía `SyncLog` y `SyncRegistro`.
+- **Sincronización con la réplica** (cuando rol == Lider): designa al nodo con segundo mayor ID disponible como réplica. Ante cada cambio que recibe del `GestorLog` (nueva entrada apendeada) o del `GestorRegistro` (nueva estación registrada), reenvía el delta a la réplica vía TCP. Si la réplica cae, redesigna a otro nodo.
+- Al recibir `Coordinador { id_lider, addr_tcp }`: actualiza `id_lider` y `addr_lider`. Si era líder y otro nodo lo destronó (caso de partición de red que se recompuso), pasa a `rol = Normal`.
+
 #### Protocolos
 
 - **TCP** para toda comunicación entre nodos coordinadores y con estaciones.
