@@ -28,8 +28,8 @@ A continuación se desarrolla en profundidad el diseño propuesto
 El sistema presenta los siguientes procesos independientes:
 
 - **Proceso `Estacion`**: uno por cada estación física. Contiene actores internos: `EstacionActor`, `SlotActor`, `AdministradorRed`, `AdministradorVecinos`.
-- **Proceso `AppUsuario`**: simula la app móvil de un usuario. Se conecta por TCP a estaciones cercanas.
-- **Proceso `NodoCoordinador`**: clúster de nodos que mantienen el log global de operaciones del sistema. Se ejecutan múltiples instancias y eligen líder por Bully.
+- **Proceso `AppUsuario`**: simula la app móvil de un usuario. Se conecta por TCP al NodoCoordinador líder.
+- **Proceso `NodoCoordinador`**: clúster de nodos que mantienen el log global de operaciones del sistema. Se ejecutan múltiples instancias y eligen líder por Bully. Este proceso está dividido en sub-actores internos: `GestorLog`, `GestorRegistro`, `GestorConsultasApp` y `GestorLider`.  
 - **Proceso `ProcesadorPagos`**: servicio único que simula el banco/procesador de tarjetas. Recibe pedidos de pre-autorización y cobro desde las estaciones y responde con el resultado (mock que siempre aprueba).
 
 
@@ -640,7 +640,7 @@ Como el coordinador acumula varias responsabilidades distintas, internamente se 
 | `GestorLog` | Lock distribuido + log de operaciones + `estado_bicicletas` | `PedirLockLog`, `LiberarLockLog`, timeout de locks huérfanos, persistencia a disco, `PedirLogCompleto` |
 | `GestorRegistro` | Mapa de estaciones registradas y cálculo de vecinos | `RegistrarEstacion`, envío de `NuevaEstacionVecina` y `VecinasExistentes` |
 | `GestorConsultasApp` | Atender pedidos de disponibilidad de la app | `ConsultarDisponibilidadCercana`, envía mensajes de `ConsultarEstado` a estaciones, agregación de `RespuestaConsultaEstado`, respuesta final a la app |
-| `GestorMembresia` | Identidad de líder, Bully, sincronización con la réplica | `Eleccion`, `Ok`, `Coordinador`, `QuienEsLider`, heartbeats con otros nodos, sync de log + registro hacia la réplica |
+| `GestorLider` | Identidad de líder, Bully, sincronización con la réplica | `Eleccion`, `Ok`, `Coordinador`, `QuienEsLider`, heartbeats con otros nodos, sync de log + registro hacia la réplica |
 
 Los sub-actores se comunican entre sí por mensajes (por ejemplo, `GestorConsultasApp` le pide a `GestorRegistro` la lista de estaciones en un radio dado).
 
@@ -655,7 +655,7 @@ struct NodoCoordinador {
     gestor_log: Addr<GestorLog>,
     gestor_registro: Addr<GestorRegistro>,
     gestor_consultas_app: Addr<GestorConsultasApp>,
-    gestor_membresia: Addr<GestorMembresia>,
+    gestor_lider: Addr<GestorLider>,
 }
 
 struct GestorLog {
@@ -667,13 +667,13 @@ struct GestorLog {
     lock_holder: Option<LockHolder>,
     cola_espera: VecDeque<EnEspera>,
 
-    addr_gestor_membresia: Addr<GestorMembresia>, // para empujar cambios a la réplica
+    addr_gestor_lider: Addr<GestorLider>, // para empujar cambios a la réplica
 }
 
 struct GestorRegistro {
     estaciones_registradas: HashMap<u32, InfoEstacionRegistrada>,
     radio_vecindad_km: f64,
-    addr_gestor_membresia: Addr<GestorMembresia>, // para empujar cambios a la réplica
+    addr_gestor_lider: Addr<GestorLider>, // para empujar cambios a la réplica
 }
 
 struct GestorConsultasApp {
@@ -688,7 +688,7 @@ struct ConsultaPendiente {
     deadline: u64,                              // si no llegan todas, responde con lo que tenga
 }
 
-struct GestorMembresia {
+struct GestorLider {
     id_propio: u32,
     rol: RolNodo,
     id_lider: u32,
