@@ -1041,9 +1041,15 @@ La estación destino conoce la estación origen porque el usuario la informa al 
 
 ## Diagramas de Arquitectura
 
+### Diagrama de Despliegue
+
+Vista de despliegue del sistema: cada proceso independiente, los actores internos y los protocolos de transporte usados en cada conexión.
+
+![Diagrama de Despliegue](./docs/diagrama_despliegue.jpg)
+
 ### Diagrama de Entidades
 
-El siguiente diagrama ilustra las entidades principales del sistema, su estado interno y cómo se componen.
+El diagrama de entidades ilustra las entidades principales del sistema, su estado interno y cómo se componen.
 
 ![Diagrama de Entidades](./docs/diagrama_entidades.png)
 
