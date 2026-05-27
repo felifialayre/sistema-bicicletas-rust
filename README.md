@@ -18,7 +18,7 @@ El sistema modela una red de estaciones de bicicletas distribuidas a lo largo de
 
 El diseño utiliza principalmente dos herramientas de concurrencia distribuida:
 
-- **Algoritmo Bully** para la elección del n    odo líder dentro del clúster de coordinadores.
+- **Algoritmo Bully** para la elección del nodo líder dentro del clúster de coordinadores.
 - **Exclusión mutua distribuida centralizada** sobre el log global de operaciones: el líder del clúster actúa como árbitro de un lock único, y las estaciones piden el lock para poder leer-modificar-escribir el estado global.
 
 A continuación se desarrolla en profundidad el diseño propuesto
@@ -123,7 +123,7 @@ struct InfoEstacionDisponibilidad {
 **Flujo:**
 
 1. La app envía `ConsultarDisponibilidadCercana` al líder con sus coordenadas y radio.
-2. El líder filtra las estaciones registradas dentro del radio y, por cada una, le pregunta su estado actual via TCP (`ConsultarEstado`). Si una estación no responde, la omite o la marca como sin conectividad.
+2. El líder filtra las estaciones registradas dentro del radio y, por cada una, le pregunta su estado actual vía TCP (`ConsultarEstado`). Si una estación no responde, la omite o la marca como sin conectividad.
 3. El líder responde a la app con la lista de estaciones cercanas y su disponibilidad, incluyendo la `addr_tcp` de cada una.
 4. A partir de ese punto, la app puede conectarse directamente a la estación elegida por TCP para alquilar o devolver.
 
@@ -325,7 +325,7 @@ struct RespuestaOperacion {
 #### Protocolos de transporte y aplicación
 
 - **TCP** para toda comunicación punto a punto (estación↔estación, estación↔coordinador, estación↔banco, estación↔app).
-- **UDP broadcast** para Heartbeat de vecinos (actuaizaciones de y para vecinos).
+- **UDP broadcast** para Heartbeat de vecinos (actualizaciones de y para vecinos).
 
 #### Casos de interés
 
@@ -344,7 +344,7 @@ struct RespuestaOperacion {
 2. Ambas estaciones envían `PedirLockLog` al líder.
 3. El líder otorga el lock al primero en llegar (A) y encola a B.
 4. A completa su alquiler y libera el lock con el snapshot actualizado.
-5. El líder destrae a B de la cola y le envía `RespuestaLockLog` con el snapshot ya modificado.
+5. El líder extrae a B de la cola y le envía `RespuestaLockLog` con el snapshot ya modificado.
 6. B puede ahora modificar el log, manteniendo así la integridad del mismo y evitando superposiciones e intercalamientos no consistentes durante la modificación del mismo
 
 **Caso feliz — Devolución:**
@@ -633,7 +633,7 @@ El clúster es tolerante a fallos: si el líder cae, los nodos restantes eligen 
 
 #### Composición en sub-actores
 
-Como el coordinador acumula varias responsabilidades distintas, internamente se descompone en sub-actores con dominios bien delimitados. El `NodoCoordinador` actúa como **fachada**: recibe los mensajes entrantes por TCP y los routea al sub-actor correspondiente.
+Como el coordinador acumula varias responsabilidades distintas, internamente se descompone en sub-actores con dominios bien delimitados. El `NodoCoordinador` actúa como **fachada**: recibe los mensajes entrantes por TCP y los redigirige al sub-actor correspondiente.
 
 | Sub-actor | Responsabilidad | Mensajes que maneja |
 |-----------|-----------------|---------------------|
@@ -889,7 +889,7 @@ struct InfoEstacionDisponibilidad {
   - Apendea `nueva_entrada` a `log_operaciones` (idempotente por `operacion_id`).
   - Persiste a disco (`log_coordinador_{id}.jsonl`).
   - Responde `LockLiberado { exito: true }` a la estación que liberó.
-  - Si `cola_espera` no está vacía, destrae el siguiente y le envía `RespuestaLockLog { otorgado: true, estado_actual }`.
+  - Si `cola_espera` no está vacía, extrae el siguiente y le envía `RespuestaLockLog { otorgado: true, estado_actual }`.
 - **Timeout de lock huérfano**: el líder revisa periódicamente si `lock_holder.timestamp_otorgado` lleva más de `T_lock_max` segundos. En ese caso, asume que la estación cayó con el lock tomado y lo libera unilateralmente, pasando el turno al siguiente en la cola.
 
 #### Comportamiento del `GestorRegistro` (solo activo cuando rol == Lider)
