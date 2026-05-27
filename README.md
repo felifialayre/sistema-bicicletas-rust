@@ -1039,9 +1039,13 @@ La estación destino conoce la estación origen porque el usuario la informa al 
 
 ---
 
-## Diagrama de Procesos y Comunicación
+## Diagramas de Arquitectura
 
-falta
+### Diagrama de Entidades
+
+El siguiente diagrama ilustra las entidades principales del sistema, su estado interno y cómo se componen.
+
+![Diagrama de Entidades](./docs/diagrama_entidades.png)
 
 ---
 
