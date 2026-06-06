@@ -27,9 +27,9 @@ A continuación se desarrolla en profundidad el diseño propuesto
 
 El sistema presenta los siguientes procesos independientes:
 
-- **Proceso `Estacion`**: uno por cada estación física. Contiene actores internos: `EstacionActor`, `SlotActor`, `AdministradorRed`, `AdministradorVecinos`.
+- **Proceso `Estacion`**: uno por cada estación física. Contiene actores internos: `EstacionActor`, `SlotActor`, `AdministradorRed`.
 - **Proceso `AppUsuario`**: simula la app móvil de un usuario. Se conecta por TCP al NodoCoordinador líder.
-- **Proceso `NodoCoordinador`**: clúster de nodos que mantienen el log global de operaciones del sistema. Se ejecutan múltiples instancias y eligen líder por Bully. Este proceso está dividido en sub-actores internos: `GestorLog`, `GestorRegistro`, `GestorConsultasApp` y `GestorLider`.  
+- **Proceso `NodoCoordinador`**: clúster de nodos que mantienen el log global de operaciones del sistema. Se ejecutan múltiples instancias y eligen líder por Bully. Este proceso está dividido en sub-actores internos: `GestorLog`, `GestorRegistro`, `GestorConsultasApp` y `GestorLider`.
 - **Proceso `ProcesadorPagos`**: servicio único que simula el banco/procesador de tarjetas. Recibe pedidos de pre-autorización y cobro desde las estaciones y responde con el resultado (mock que siempre aprueba).
 
 
@@ -81,13 +81,12 @@ struct VecinasExistentes {
 }
 ```
 
-Una vez que las estaciones se conocen entre sí, cada estación emite un `AnuncioEstacion` por UDP broadcast periódico dentro de su radio, y si deja de llegar se la marca como caída.
+En lugar del broadcast UDP periódico, cada estación notifica su estado al coordinador únicamente cuando ocurre un evento relevante (alquiler, devolución, cambio de disponibilidad). El coordinador mantiene un caché del estado de todas las estaciones y responde directamente las consultas de disponibilidad de los clientes, sin necesidad de repreguntar a las estaciones en cada consulta. Esto reduce drásticamente la cantidad de mensajes en la red.
 
 ```rust
-struct AnuncioEstacion {
+// De Estacion → Lider: notificación de cambio de estado (event-driven)
+struct NotificarEstadoEstacion {
     estacion_id: u32,
-    coordenadas: Coordenadas,
-    addr_tcp: String,
     slots_libres: u32,
     slots_ocupados: u32,
     timestamp: u64,
@@ -123,8 +122,8 @@ struct InfoEstacionDisponibilidad {
 **Flujo:**
 
 1. La app envía `ConsultarDisponibilidadCercana` al líder con sus coordenadas y radio.
-2. El líder filtra las estaciones registradas dentro del radio y, por cada una, le pregunta su estado actual vía TCP (`ConsultarEstado`). Si una estación no responde, la omite o la marca como sin conectividad.
-3. El líder responde a la app con la lista de estaciones cercanas y su disponibilidad, incluyendo la `addr_tcp` de cada una.
+2. El líder filtra las estaciones dentro del radio consultando su caché local (`cache_estado_estaciones`), que se actualiza ante cada evento notificado por las estaciones. No repregunta a las estaciones en tiempo de consulta.
+3. El líder responde inmediatamente a la app con la lista de estaciones cercanas y su disponibilidad cacheada, incluyendo la `addr_tcp` de cada una.
 4. A partir de ese punto, la app puede conectarse directamente a la estación elegida por TCP para alquilar o devolver.
 
 Si el líder no está disponible, la app aplica el mismo mecanismo de descubrimiento del líder que las estaciones: prueba cada nodo del clúster hasta encontrar uno vivo que le informe quién es el líder actual.
@@ -147,8 +146,6 @@ struct Estacion {
     estado_slots: Vec<EstadoSlot>,         // Libre | Ocupado(bici_id)
     bicicletas_prestadas: HashMap<u32, InfoPrestamo>, // bici_id -> info
     addr_admin_red: Addr<AdministradorRed>,
-    addr_admin_vecinos: Addr<AdministradorVecinos>,
-    vecinos_cercanos: Vec<InfoEstacion>,   // descubiertos por UDP, dentro del radio
     addr_procesador_pagos: String,         // TCP addr del ProcesadorPagos
 }
 
@@ -169,9 +166,6 @@ struct InfoEstacion {
     id: u32,
     coordenadas: Coordenadas,
     addr_tcp: String,
-    slots_libres: u32,      // último estado conocido del vecino (vía UDP)
-    slots_ocupados: u32,
-    ultimo_anuncio: u64,    // timestamp del último UDP recibido
 }
 
 enum EstadoSlot {
@@ -218,32 +212,12 @@ struct ResultadoOperacionLog {
     exito: bool,
 }
 
-// De NodoCoordinador (líder): aviso de que se sumó una nueva estación vecina
-struct NuevaEstacionVecina {
-    estacion_id: u32,
-    coordenadas: Coordenadas,
-    addr_tcp: String,
-}
-
-// De NodoCoordinador (líder): al registrarse, recibe la lista de vecinas ya existentes
-struct VecinasExistentes {
-    vecinas: Vec<InfoEstacionRegistrada>,
-}
-
-// De AdministradorVecinos: vecino caído (por timeout de heartbeat UDP)
-struct VecinoCaido { estacion_id: u32 }
-
 ```
 
 **Reacción ante cada mensaje:**
 
-- `SolicitarAlquiler`: consulta `estado_slots[slot_id]` para resolver qué bici hay en ese slot. Si el slot está `Libre`, responde error a la app. Si está `Ocupado(bici_id)`, le pide a `AdministradorRed` que propague el evento al log global: pre-autorizar el pago al banco, tomar el lock, modificar el snapshot (`bici_id → Alquilada`) y liberar el lock con la entrada de alquiler. Luego marca el slot como `Libre`, registra el préstamo en `bicicletas_prestadas` y responde a la app con la `bici_id` asignada. En modo offline (sin coordinador), el alquiler se otorga igualmente (la validación local basta) y la operación se encola en `AdministradorRed` para registrarla al reconectarse.
-- `SolicitarDevolucion`: asegura la bici en el slot. Calcula monto proporcional al tiempo transcurrido. Notifica a la estación origen vía `ConfirmarDevolucion`. Si no hay slots disponibles notifica con un error.
-- `ConfirmarDevolucion`: elimina la entrada de `bicicletas_prestadas`. Pide el lock del log al coordinador, envía `CobrarPago` al banco con el monto final, modifica el snapshot y libera el lock con la entrada de devolución.
-- `ConsultarEstado` (del líder): responde con su propio estado de slots (de `estado_slots`, ground truth local) + el estado cacheado de cada vecino en `vecinos_cercanos` (que `AdministradorVecinos` mantiene actualizado a partir de los `AnuncioEstacion` recibidos por UDP de sus vecinas conocidas). La info de vecinos puede tener un delay de hasta `T_anuncio` segundos. Esto permite al líder armar la respuesta a la app con un único mensaje por estación cercana en lugar de uno por cada estación del radio.
-- `NuevaEstacionVecina` (del líder): agrega la nueva vecina a `vecinos_cercanos` y se lo notifica al `AdministradorVecinos` para que la incluya en su tabla de heartbeats UDP esperados.
-- `VecinasExistentes` (del líder, al registrarse): puebla inicialmente `vecinos_cercanos` con las vecinas que ya estaban en el sistema y notifica al `AdministradorVecinos`.
-- `VecinoCaido` (del `AdministradorVecinos`): marca al vecino como inactivo en `vecinos_cercanos`.
+- `SolicitarAlquiler`: consulta `estado_slots[slot_id]` para resolver qué bici hay en ese slot. Si el slot está `Libre`, responde error a la app. Si está `Ocupado(bici_id)`, le pide a `AdministradorRed` que propague el evento al log global: pre-autorizar el pago al banco, tomar el lock, modificar el snapshot (`bici_id → Alquilada`) y liberar el lock con la entrada de alquiler. Luego marca el slot como `Libre`, registra el préstamo en `bicicletas_prestadas`, notifica al coordinador el nuevo estado de slots vía `NotificarEstadoEstacion`, y responde a la app con la `bici_id` asignada. En modo offline (sin coordinador), el alquiler se otorga igualmente (la validación local basta) y la operación se encola en `AdministradorRed` para registrarla al reconectarse.
+- `SolicitarDevolucion`: asegura la bici en el slot. Si no hay slots disponibles, notifica con un error. De lo contrario, pide el lock del log al coordinador, registra la devolución en el log (con timestamp), y notifica al coordinador el nuevo estado de slots vía `NotificarEstadoEstacion`. El coordinador calcula el monto directamente desde el log: `monto = tarifa_por_minuto × (timestamp_devolucion − timestamp_alquiler)`. Luego envía `CobrarPago` al banco con ese monto y libera el lock.
 
 #### Mensajes que envía
 
@@ -270,8 +244,13 @@ struct CancelarPago {
     transaccion_id: u32,
 }
 
-// Hacia estación origen: aviso de devolución
-struct ConfirmarDevolucion { ... } // (ver arriba)
+// Hacia NodoCoordinador (líder): notificar cambio de estado (event-driven)
+struct NotificarEstadoEstacion {
+    estacion_id: u32,
+    slots_libres: u32,
+    slots_ocupados: u32,
+    timestamp: u64,
+}
 
 // Hacia NodoCoordinador (líder): pedir el lock del log
 struct PedirLockLog {
@@ -285,22 +264,6 @@ struct LiberarLockLog {
     operacion_id: u32,
     estado_actualizado: HashMap<u32, EstadoBici>,
     nueva_entrada: EntradaLog,
-}
-
-// Hacia NodoCoordinador (líder): respuesta a ConsultarEstado
-// Incluye el estado propio + el cacheado de sus vecinos.
-struct RespuestaConsultaEstado {
-    consulta_id: u32,
-    estado_propio: EstadoSlotsEstacion,
-    estado_vecinos: Vec<EstadoSlotsEstacion>,
-}
-
-struct EstadoSlotsEstacion {
-    estacion_id: u32,
-    coordenadas: Coordenadas,
-    addr_tcp: String,
-    slots_libres: u32,
-    slots_ocupados: u32,
 }
 
 // Hacia NodoCoordinador (líder): registrarse al arrancar
@@ -324,8 +287,7 @@ struct RespuestaOperacion {
 
 #### Protocolos de transporte y aplicación
 
-- **TCP** para toda comunicación punto a punto (estación↔estación, estación↔coordinador, estación↔banco, estación↔app).
-- **UDP broadcast** para Heartbeat de vecinos (actualizaciones de y para vecinos).
+- **TCP** para toda comunicación punto a punto (estación↔coordinador, estación↔banco, estación↔app).
 
 #### Casos de interés
 
@@ -340,19 +302,24 @@ struct RespuestaOperacion {
 8. Marca el slot como `Libre`, registra el préstamo, responde `RespuestaOperacion { exito: true, bici_id: Some(bici_id), transaccion_id: Some(...) }` al usuario.
 
 **Caso borde — Dos usuarios intentan alquilar una bici simultáneamente:**
+
+Este flujo es **asincrónico**: ambas estaciones mandan `PedirLockLog` al coordinador en paralelo, sin saber una de la otra. El coordinador, como actor que procesa los mensajes de a uno, le otorga el lock a la primera solicitud que llega y encola la segunda. La segunda queda bloqueada esperando hasta que le toca su turno:
+
 1. Usuarios A y B envían `SolicitarAlquiler` para una bici casi al mismo tiempo.
-2. Ambas estaciones envían `PedirLockLog` al líder.
-3. El líder otorga el lock al primero en llegar (A) y encola a B.
+2. Ambas estaciones envían `PedirLockLog` al líder de forma independiente y en paralelo.
+3. El líder otorga el lock a la primera solicitud que llega (A) y encola a B sin responderle aún.
 4. A completa su alquiler y libera el lock con el snapshot actualizado.
-5. El líder extrae a B de la cola y le envía `RespuestaLockLog` con el snapshot ya modificado.
-6. B puede ahora modificar el log, manteniendo así la integridad del mismo y evitando superposiciones e intercalamientos no consistentes durante la modificación del mismo
+5. El líder atiende a B: le envía `RespuestaLockLog` con el snapshot ya modificado por A.
+6. B trabaja con el snapshot actualizado y puede detectar que la bici ya fue alquilada, respondiendo error a su usuario.
 
 **Caso feliz — Devolución:**
 1. Usuario llega a estación destino con la bici.
-2. `AppUsuario` envía `SolicitarDevolucion` (incluye `addr_tcp_origen` del préstamo activo).
-3. Estación destino asegura la bici, calcula el monto proporcional al tiempo y envía `ConfirmarDevolucion` a la estación origen.
-4. La estación origen toma el lock del log, envía `CobrarPago` al banco, actualiza el snapshot, libera el lock con la entrada de devolución.
-5. Ambas estaciones propagan su nueva disponibilidad por UDP al próximo ciclo de anuncios.
+2. `AppUsuario` envía `SolicitarDevolucion`.
+3. Estación destino asegura la bici en el slot. Si no hay slots disponibles, responde error.
+4. La estación toma el lock del log y registra la devolución con su timestamp.
+5. El coordinador calcula el monto directamente desde el log: `monto = tarifa_por_minuto × (timestamp_devolucion − timestamp_alquiler)`.
+6. La estación envía `CobrarPago` al banco con el monto calculado y libera el lock con la entrada de devolución.
+7. La estación envía `NotificarEstadoEstacion` al coordinador para actualizar el caché.
 
 **Caso de falla — Estación sin conectividad al coordinador:**
 1. Una estación pierde la conexión TCP con el líder.
@@ -458,47 +425,6 @@ struct CobroPendiente {
 - Ante error TCP al coordinador: marca `conectado_coordinador = false`, encola.
 - Al detectar reconexión (al intentar enviar una operación ingresante): reenvía toda la cola pendiente en orden. Cada operación es única gracias al `operacion_id` único (`"{bici_id}-{usuario_id}-{timestamp}"`).
 - Manejo del banco: lo mismo pero independiente. Si el banco no responde, la operación se loguea igual y el cobro queda en `cola_cobros` para reintento.
-
----
-
-### Entidad: `AdministradorVecinos`
-
-#### Finalidad general
-
-Actor interno de la estación. Su trabajo es comunicarse con las estaciones vecinas que ya le fueron informadas por el coordinador (vía `NuevaEstacionVecina` y `VecinasExistentes`): emite anuncios UDP periódicos a esas vecinas, escucha sus anuncios entrantes, mantiene su estado cacheado y detecta caídas por ausencia de heartbeats.
-
-#### Estado interno
-
-```rust
-struct AdministradorVecinos {
-    estacion_id: u32,
-    addr_estacion: Addr<EstacionActor>,
-    coordenadas_propias: Coordenadas,
-    addr_tcp_propia: String,
-    socket_udp: UdpSocket,            // bound al puerto UDP
-    vecinos: HashMap<u32, InfoEstacion>,   // solo las que el coordinador informó
-    intervalo_anuncio: Duration,      // T_anuncio (ej: 30s)
-    timeout_vecino: Duration,         // T_timeout (ej: 90s)
-}
-```
-
-#### Mensajes que recibe
-
-```rust
-// Del EstacionActor: el coordinador acaba de informar una vecina nueva, sumarla a la tabla
-struct AgregarVecino { vecino: InfoEstacion }
-
-// Del EstacionActor: cargar la lista inicial al arrancar (viene de VecinasExistentes)
-struct CargarVecinos { vecinos: Vec<InfoEstacion> }
-```
-
-#### Comportamiento
-
-- Cada `T_anuncio` segundos: le pide al `EstacionActor` el estado actual de slots libres/ocupados y construye un `AnuncioEstacion`. Lo envía por UDP **a cada vecino conocido**. Ya no se hace broadcast a toda la red.
-- En paralelo escucha el socket UDP. Por cada `AnuncioEstacion` recibido:
-  - Si el `estacion_id` del emisor **no está en `vecinos`**, lo ignora (no es una vecina informada por el coordinador).
-  - Si está, actualiza `slots_libres`, `slots_ocupados`, `ultimo_anuncio`. Si el `timestamp` del anuncio es menor al ya guardado, lo descarta.
-- Cada `T_anuncio` segundos revisa los vecinos conocidos: si alguno tiene `ultimo_anuncio` más viejo que `T_timeout`, emite `VecinoCaido` al `EstacionActor` (no se lo elimina de la tabla porque el coordinador es el dueño de la membresía; solo se lo marca como "sin reportar" para que la estación lo excluya de las respuestas a `ConsultarEstado`).
 
 ---
 
@@ -638,8 +564,8 @@ Como el coordinador acumula varias responsabilidades distintas, internamente se 
 | Sub-actor | Responsabilidad | Mensajes que maneja |
 |-----------|-----------------|---------------------|
 | `GestorLog` | Lock distribuido + log de operaciones + `estado_bicicletas` | `PedirLockLog`, `LiberarLockLog`, timeout de locks huérfanos, persistencia a disco, `PedirLogCompleto` |
-| `GestorRegistro` | Mapa de estaciones registradas y cálculo de vecinos | `RegistrarEstacion`, envío de `NuevaEstacionVecina` y `VecinasExistentes` |
-| `GestorConsultasApp` | Atender pedidos de disponibilidad de la app | `ConsultarDisponibilidadCercana`, envía mensajes de `ConsultarEstado` a estaciones, agregación de `RespuestaConsultaEstado`, respuesta final a la app |
+| `GestorRegistro` | Mapa de estaciones registradas y caché de estado de slots | `RegistrarEstacion`, `NotificarEstadoEstacion`, respuesta a consultas de disponibilidad por radio |
+| `GestorConsultasApp` | Atender pedidos de disponibilidad de la app | `ConsultarDisponibilidadCercana`, respuesta directa desde caché del `GestorRegistro` |
 | `GestorLider` | Identidad de líder, Bully, sincronización con la réplica | `Eleccion`, `Ok`, `Coordinador`, `QuienEsLider`, heartbeats con otros nodos, sync de log + registro hacia la réplica |
 
 Los sub-actores se comunican entre sí por mensajes (por ejemplo, `GestorConsultasApp` le pide a `GestorRegistro` la lista de estaciones en un radio dado).
@@ -672,20 +598,13 @@ struct GestorLog {
 
 struct GestorRegistro {
     estaciones_registradas: HashMap<u32, InfoEstacionRegistrada>,
+    cache_estado_estaciones: HashMap<u32, EstadoSlotsEstacion>, // actualizado por NotificarEstadoEstacion
     radio_vecindad_km: f64,
     addr_gestor_lider: Addr<GestorLider>, // para empujar cambios a la réplica
 }
 
 struct GestorConsultasApp {
     addr_gestor_registro: Addr<GestorRegistro>,
-    consultas_en_curso: HashMap<String, ConsultaPendiente>, // consulta_id -> estado de la agregación
-}
-
-struct ConsultaPendiente {
-    addr_tcp_app: String,
-    respuestas_esperadas: HashSet<u32>,        // estacion_ids pendientes de responder
-    respuestas_recibidas: Vec<EstadoSlotsEstacion>,
-    deadline: u64,                              // si no llegan todas, responde con lo que tenga
 }
 
 struct GestorLider {
@@ -781,18 +700,19 @@ struct RegistrarEstacion {
     addr_tcp: String,
 }
 
+// De Estacion: notificación event-driven de cambio de estado de slots
+struct NotificarEstadoEstacion {
+    estacion_id: u32,
+    slots_libres: u32,
+    slots_ocupados: u32,
+    timestamp: u64,
+}
+
 // De AppUsuario: consultar estaciones cercanas con disponibilidad
 struct ConsultarDisponibilidadCercana {
     usuario_id: u32,
     coordenadas: Coordenadas,
     radio_km: f64,
-}
-
-// De Estacion: respuesta a un ConsultarEstado previamente enviado
-struct RespuestaConsultaEstado {
-    consulta_id: String,
-    estado_propio: EstadoSlotsEstacion,
-    estado_vecinos: Vec<EstadoSlotsEstacion>,
 }
 
 // De cualquier proceso: consulta de quién es el líder
@@ -847,23 +767,6 @@ struct RespuestaEstadoBicis {
     bicicletas: Vec<EstadoBici>,
 }
 
-// Hacia estaciones vecinas ya registradas: nueva estación se sumó al sistema
-struct NuevaEstacionVecina {
-    estacion_id: u32,
-    coordenadas: Coordenadas,
-    addr_tcp: String,
-}
-
-// Hacia estación recién registrada: lista de vecinas ya existentes dentro del radio
-struct VecinasExistentes {
-    vecinas: Vec<InfoEstacionRegistrada>,
-}
-
-// Hacia Estacion: consultar estado actual de slots (para responder ConsultarDisponibilidadCercana de la app)
-struct ConsultarEstado {
-    consulta_id: String,
-}
-
 // Respuesta a ConsultarDisponibilidadCercana (hacia AppUsuario)
 struct RespuestaDisponibilidadCercana {
     estaciones: Vec<InfoEstacionDisponibilidad>,
@@ -896,27 +799,19 @@ struct InfoEstacionDisponibilidad {
 
 - Al recibir `RegistrarEstacion { estacion_id, coordenadas, addr_tcp }`:
   - Si `estacion_id` ya estaba en `estaciones_registradas`, actualiza la entrada (puede ser una estación que se reinició y cambió de addr).
-  - Si es nueva, la agrega al mapa.
-  - Calcula qué estaciones existentes son vecinas (distancia ≤ `radio_vecindad_km`).
-  - Envía `NuevaEstacionVecina { ... }` a cada vecina existente.
-  - Responde a la estación recién registrada con `VecinasExistentes { vecinas: [...] }` (las que están dentro del radio).
+  - Si es nueva, la agrega al mapa con `slots_libres = 0` y `slots_ocupados = 0` hasta que llegue su primera notificación.
   - Empuja el cambio al `GestorLider` para que lo replique a la réplica.
-- Al recibir un pedido de `GestorConsultasApp` (`obtener_estaciones_en_radio { coordenadas, radio_km }`): devuelve la lista de `InfoEstacionRegistrada` cuya distancia a las coordenadas dadas es ≤ `radio_km`.
-- Al recibir del `GestorLider` un `SyncRegistro { estaciones_registradas }`: reemplaza su mapa por el recibido (este es el caso cuando este nodo recién pasó a ser réplica o líder y necesita ponerse al día).
+- Al recibir `NotificarEstadoEstacion { estacion_id, slots_libres, slots_ocupados, timestamp }`:
+  - Si el `timestamp` es más reciente que el almacenado, actualiza `cache_estado_estaciones[estacion_id]`.
+  - Empuja el delta a la réplica vía `GestorLider`.
+- Al recibir un pedido de `GestorConsultasApp` (`obtener_estaciones_en_radio { coordenadas, radio_km }`): devuelve la lista de `InfoEstacionRegistrada` + su estado cacheado cuya distancia a las coordenadas dadas es ≤ `radio_km`. La respuesta se construye directamente desde el caché sin contactar a las estaciones.
+- Al recibir del `GestorLider` un `SyncRegistro { estaciones_registradas, cache_estado_estaciones }`: reemplaza sus mapas por los recibidos (caso en que este nodo acaba de pasar a ser réplica o líder).
 
 #### Comportamiento del `GestorConsultasApp` (solo activo cuando rol == Lider)
 
 - Al recibir `ConsultarDisponibilidadCercana { usuario_id, coordenadas, radio_km }` desde una app:
-  - Genera un `consulta_id` único (`"{usuario_id}-{timestamp}"`).
-  - Le pide al `GestorRegistro` la lista de estaciones en ese radio.
-  - Por cada estación, envía `ConsultarEstado { consulta_id }` a su `addr_tcp` vía TCP.
-  - Crea una entrada en `consultas_en_curso[consulta_id] = ConsultaPendiente { addr_tcp_app, respuestas_esperadas: {ids}, respuestas_recibidas: [], deadline: ahora + T_consulta_max }`.
-- Al recibir `RespuestaConsultaEstado { consulta_id, estado_propio, estado_vecinos }` de una estación:
-  - Busca la consulta en `consultas_en_curso`. Si no existe (timeout previo), descarta.
-  - Agrega `estado_propio` y los `estado_vecinos` a `respuestas_recibidas` (mergeando por `estacion_id` para evitar duplicados — un mismo estado de una estación puede llegar como "propio" de una respuesta y como "vecino" de otra).
-  - Saca al emisor de `respuestas_esperadas`.
-  - Si `respuestas_esperadas` quedó vacío: responde inmediatamente `RespuestaDisponibilidadCercana { estaciones: respuestas_recibidas }` a la app y borra la entrada.
-- **Timeout de consulta**: cada `T_consulta_check` segundos revisa `consultas_en_curso`. Si alguna pasó su `deadline`, responde a la app con lo que tenga acumulado hasta el momento (omite las estaciones que nunca respondieron) y borra la entrada.
+  - Le pide al `GestorRegistro` la lista de estaciones en ese radio junto con su estado cacheado.
+  - Arma y responde inmediatamente `RespuestaDisponibilidadCercana { estaciones }` con la información del caché. No envía ningún mensaje a las estaciones.
 
 #### Comportamiento del `GestorLider` (siempre activo en todos los nodos)
 
@@ -943,9 +838,12 @@ struct InfoEstacionDisponibilidad {
 4. Estación envía `LiberarLockLog` con `estado_actualizado` y `nueva_entrada`.
 5. Líder aplica, persiste, responde `LockLiberado { exito: true }`.
 
-**Caso borde — Dos estaciones piden el lock:**
+**Caso borde — Dos estaciones piden el lock simultáneamente:**
+
+Ambas estaciones mandan `PedirLockLog` en paralelo sin saber una de la otra. El coordinador, como actor que procesa mensajes de a uno, serializa el acceso:
+
 1. Estación A llega primero: `lock_holder = A`, responde `otorgado: true`.
-2. Estación B llega segundo: se encola en `cola_espera`, no recibe respuesta inmediata.
+2. Estación B llega segundo: se encola en `cola_espera` y queda bloqueada esperando, sin recibir respuesta aún.
 3. A termina y libera con su snapshot actualizado.
 4. Líder atiende a B: le envía `RespuestaLockLog { otorgado: true, estado_actual: <snapshot ya modificado por A> }`.
 5. B trabaja con el snapshot actualizado (ve los cambios de A).
@@ -960,7 +858,7 @@ struct InfoEstacionDisponibilidad {
 1. Un nodo `Normal` detecta timeout de heartbeat (o respuesta TCP fallida) hacia el líder.
 2. Inicia algoritmo Bully: envía `Eleccion` a nodos con ID mayor.
 3. El nodo con mayor ID activo se autoproclama líder y anuncia `Coordinador` a todos.
-4. El nuevo líder envía `PedirLogCompleto` a cada uno de los otros nodos. 
+4. El nuevo líder envía `PedirLogCompleto` a cada uno de los otros nodos.
 5. Recibe los logs, hace merge por `operacion_id` (descartando duplicados), reconstruye `estado_bicicletas` reproduciendo el log mergeado.
 6. Designa arbitrariamente al nodo réplica quién almacena una copia del log del líder (iterativamente actualizado).
 7. A partir de ese momento atiende `PedirLockLog`. Cualquier lock que estaba activo se pierde (la estación reintenta).
@@ -1060,6 +958,4 @@ El diagrama de entidades ilustra las entidades principales del sistema, su estad
 Los datos persistentes se almacenan en archivos JSON Lines (`.jsonl`):
 
 - `log_estacion_{id}.jsonl`: operaciones pendientes de loguear al coordinador (Store and Forward).
-- `log_coordinador_{id}.jsonl`: log global de eventos del sistema persistido por cada nodo del clúster.
-- `estado_prestamos_{id}.jsonl`: préstamos activos de cada estación (para recuperación ante reinicio).
-
+- `log_coordinador_{id}.jsonl`: log global de eventos del sistema persistido por cada nodo del clúster. Contiene los timestamps de inicio y devolución de cada préstamo, desde los cuales el coordinador calcula el monto: `monto = tarifa_por_minuto × (timestamp_devolucion − timestamp_alquiler)`.
