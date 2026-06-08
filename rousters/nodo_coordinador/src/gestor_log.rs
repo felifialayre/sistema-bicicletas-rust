@@ -108,3 +108,114 @@ impl Handler<ProcesarLiberacion> for GestorLog {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix::Actor;
+    use common::TipoEvento;
+
+    fn nuevo_gestor(nodo_id: u32) -> GestorLog {
+        GestorLog::new(Persistencia::new(nodo_id).unwrap())
+    }
+
+    fn entrada_dummy(operacion_id: &str) -> EntradaLog {
+        EntradaLog {
+            operacion_id: operacion_id.to_string(),
+            tipo: TipoEvento::Alquiler,
+            bici_id: 1,
+            usuario_id: 1,
+            estacion_id: 1,
+            timestamp: 0,
+            monto: None,
+        }
+    }
+
+    #[actix_rt::test]
+    async fn otorga_si_esta_libre() {
+        let gestor = nuevo_gestor(9001).start();
+        let res = gestor
+            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .await
+            .unwrap();
+        assert!(matches!(res, ResultadoOtorgar::Otorgado(_)));
+    }
+
+    #[actix_rt::test]
+    async fn encola_si_ya_esta_tomado() {
+        let gestor = nuevo_gestor(9002).start();
+        gestor
+            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .await
+            .unwrap();
+        let res = gestor
+            .send(OtorgarLock { estacion_id: 2, operacion_id: "op2".into() })
+            .await
+            .unwrap();
+        assert!(matches!(res, ResultadoOtorgar::Encolado));
+    }
+
+    #[actix_rt::test]
+    async fn liberar_sin_cola_deja_lock_libre() {
+        let gestor = nuevo_gestor(9003).start();
+        gestor
+            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .await
+            .unwrap();
+        let res = gestor
+            .send(ProcesarLiberacion {
+                estacion_id: 1,
+                operacion_id: "op1".into(),
+                estado_actualizado: HashMap::new(),
+                nueva_entrada: entrada_dummy("op1"),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(res, ResultadoLiberacion::Liberado(None)));
+    }
+
+    #[actix_rt::test]
+    async fn liberar_con_cola_otorga_al_siguiente() {
+        let gestor = nuevo_gestor(9004).start();
+        gestor
+            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .await
+            .unwrap();
+        gestor
+            .send(OtorgarLock { estacion_id: 2, operacion_id: "op2".into() })
+            .await
+            .unwrap();
+        let res = gestor
+            .send(ProcesarLiberacion {
+                estacion_id: 1,
+                operacion_id: "op1".into(),
+                estado_actualizado: HashMap::new(),
+                nueva_entrada: entrada_dummy("op1"),
+            })
+            .await
+            .unwrap();
+        match res {
+            ResultadoLiberacion::Liberado(Some((id, _))) => assert_eq!(id, 2),
+            otro => panic!("esperaba otorgar a la estación 2, obtuve {:?}", otro),
+        }
+    }
+
+    #[actix_rt::test]
+    async fn liberacion_huerfana_se_ignora() {
+        let gestor = nuevo_gestor(9005).start();
+        gestor
+            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .await
+            .unwrap();
+        let res = gestor
+            .send(ProcesarLiberacion {
+                estacion_id: 1,
+                operacion_id: "op-equivocada".into(),
+                estado_actualizado: HashMap::new(),
+                nueva_entrada: entrada_dummy("op-equivocada"),
+            })
+            .await
+            .unwrap();
+        assert!(matches!(res, ResultadoLiberacion::Ignorado));
+    }
+}
