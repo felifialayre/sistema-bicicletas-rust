@@ -1,5 +1,5 @@
-use actix::{Actor, Context, Message};
-use common::{Coordenadas, EstadoSlotsEstacion, InfoEstacionRegistrada};
+use actix::{Actor, Context, Handler, Message, MessageResult};
+use common::{ConsultarDisponibilidadCercana, Coordenadas, EstadoSlotsEstacion, InfoEstacionDisponibilidad, InfoEstacionRegistrada, RespuestaDisponibilidadCercana};
 use std::collections::HashMap;
 
 #[derive(Message)]
@@ -33,8 +33,137 @@ impl GestorRegistro {
             radio_vecindad_km,
         }
     }
+
+    pub fn buscar_estaciones_cercanas(
+        &self,
+        coords_usuario: &Coordenadas,
+        radio_km: f64,
+    ) -> Vec<InfoEstacionDisponibilidad> {
+        let mut estaciones_cercanas = Vec::new();
+
+        for estacion in self.estaciones_registradas.values() {
+            let distancia = calcular_distancia(coords_usuario, &estacion.coordenadas);
+
+            if distancia <= radio_km {
+                
+                let (slots_libres, slots_ocupados) = match self.cache_estado_estaciones.get(&estacion.estacion_id) {
+                    Some(estado) => (estado.slots_libres, estado.slots_ocupados),
+                    None => (0, 0),
+                };
+
+                estaciones_cercanas.push(InfoEstacionDisponibilidad {
+                    estacion_id: estacion.estacion_id,
+                    coordenadas: estacion.coordenadas.clone(),
+                    addr_tcp: estacion.addr_tcp.clone(),
+                    slots_libres,
+                    slots_ocupados,
+                });
+            }
+        }
+
+        estaciones_cercanas
+    }
 }
 
 impl Actor for GestorRegistro {
     type Context = Context<Self>;
+}
+
+fn calcular_distancia(c1: &Coordenadas, c2: &Coordenadas) -> f64 {
+    let radio_tierra_km = 6371.0;
+    let d_lat = (c2.latitud - c1.latitud).to_radians();
+    let d_lon = (c2.longitud - c1.longitud).to_radians();
+    let lat1 = c1.latitud.to_radians();
+    let lat2 = c2.latitud.to_radians();
+    let a = (d_lat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (d_lon / 2.0).sin().powi(2);
+    let c = 2.0 * a.sqrt().asin();
+    radio_tierra_km * c
+}
+
+impl Handler<RegistrarEstacion> for GestorRegistro {
+    type Result = ();
+
+    fn handle(&mut self, msg: RegistrarEstacion, _ctx: &mut Self::Context) {
+        self.estaciones_registradas.insert(
+            msg.estacion_id,
+            InfoEstacionRegistrada {
+                estacion_id: msg.estacion_id,
+                coordenadas: msg.coordenadas,
+                addr_tcp: msg.addr_tcp,
+            },
+        );
+    }
+}
+
+impl Handler<ActualizarEstado> for GestorRegistro {
+    type Result = ();
+
+    fn handle(&mut self, msg: ActualizarEstado, _ctx: &mut Self::Context) {
+        self.cache_estado_estaciones.insert(
+            msg.estacion_id,
+            EstadoSlotsEstacion {
+                slots_libres: msg.slots_libres,
+                slots_ocupados: msg.slots_ocupados,
+                timestamp: msg.timestamp,
+            },
+        );
+    }
+}
+
+impl Handler<ConsultarDisponibilidadCercana> for GestorRegistro {
+    type Result = MessageResult<ConsultarDisponibilidadCercana>;
+
+    fn handle(&mut self, msg: ConsultarDisponibilidadCercana, _ctx: &mut Self::Context) -> Self::Result {
+        let estaciones = self.buscar_estaciones_cercanas(&msg.coordenadas, msg.radio_km);
+        MessageResult(RespuestaDisponibilidadCercana { estaciones })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix::Actor;
+    use common::{Coordenadas, ConsultarDisponibilidadCercana};
+
+    #[actix_rt::test]
+    async fn test_registrar_y_filtrar_por_distancia() {
+        let registro = GestorRegistro::new(5.0).start();
+
+        registro.send(RegistrarEstacion {
+            estacion_id: 1,
+            coordenadas: Coordenadas { latitud: -34.6176, longitud: -58.3680 },
+            addr_tcp: "127.0.0.1:8001".to_string(),
+        }).await.unwrap();
+
+        registro.send(RegistrarEstacion {
+            estacion_id: 2,
+            coordenadas: Coordenadas { latitud: -34.5885, longitud: -58.3974 },
+            addr_tcp: "127.0.0.1:8002".to_string(),
+        }).await.unwrap();
+
+        registro.send(ActualizarEstado {
+            estacion_id: 1,
+            slots_libres: 10,
+            slots_ocupados: 2,
+            timestamp: 1680000000,
+        }).await.unwrap();
+
+        let res_corta = registro.send(ConsultarDisponibilidadCercana {
+            usuario_id: 100,
+            coordenadas: Coordenadas { latitud: -34.6176, longitud: -58.3680 },
+            radio_km: 1.5,
+        }).await.unwrap();
+
+        assert_eq!(res_corta.estaciones.len(), 1, "Debería encontrar 1 sola estación cercana");
+        assert_eq!(res_corta.estaciones[0].estacion_id, 1);
+        assert_eq!(res_corta.estaciones[0].slots_libres, 10, "Debería traer el caché actualizado");
+
+        let res_larga = registro.send(ConsultarDisponibilidadCercana {
+            usuario_id: 100,
+            coordenadas: Coordenadas { latitud: -34.6176, longitud: -58.3680 },
+            radio_km: 10.0,
+        }).await.unwrap();
+
+        assert_eq!(res_larga.estaciones.len(), 2, "Debería encontrar ambas estaciones");
+    }
 }

@@ -1,15 +1,7 @@
-use actix::{Actor, Addr, Context, Message};
-use common::Coordenadas;
+use actix::{Actor, Addr, Context, Handler, ResponseFuture};
+use common::{ConsultarDisponibilidadCercana, RespuestaDisponibilidadCercana};
 
 use crate::gestor_registro::GestorRegistro;
-
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct ConsultarDisponibilidad {
-    pub usuario_id: u32,
-    pub coordenadas: Coordenadas,
-    pub radio_km: f64,
-}
 
 pub struct GestorConsultasApp {
     pub(crate) addr_gestor_registro: Addr<GestorRegistro>,
@@ -25,4 +17,52 @@ impl GestorConsultasApp {
 
 impl Actor for GestorConsultasApp {
     type Context = Context<Self>;
+}
+
+impl Handler<ConsultarDisponibilidadCercana> for GestorConsultasApp {
+    type Result = ResponseFuture<RespuestaDisponibilidadCercana>;
+
+    fn handle(&mut self, msg: ConsultarDisponibilidadCercana, _ctx: &mut Self::Context) -> Self::Result {
+        let addr_registro = self.addr_gestor_registro.clone();
+
+        Box::pin(async move {
+            match addr_registro.send(msg).await {
+                Ok(respuesta) => respuesta,
+                Err(_) => {
+                    RespuestaDisponibilidadCercana { estaciones: Vec::new() }
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix::Actor;
+    use crate::gestor_registro::{GestorRegistro, RegistrarEstacion};
+    use common::{Coordenadas, ConsultarDisponibilidadCercana};
+
+    #[actix_rt::test]
+    async fn test_delegacion_asincronica_consultas() {
+        let registro = GestorRegistro::new(5.0).start();
+
+        registro.send(RegistrarEstacion {
+            estacion_id: 99,
+            coordenadas: Coordenadas { latitud: -34.6037, longitud: -58.3816 },
+            addr_tcp: "127.0.0.1:9090".to_string(),
+        }).await.unwrap();
+
+        let consultas_app = GestorConsultasApp::new(registro.clone()).start();
+
+        let respuesta = consultas_app.send(ConsultarDisponibilidadCercana {
+            usuario_id: 42,
+            coordenadas: Coordenadas { latitud: -34.6037, longitud: -58.3816 },
+            radio_km: 2.0,
+        }).await.unwrap();
+
+        assert_eq!(respuesta.estaciones.len(), 1);
+        assert_eq!(respuesta.estaciones[0].estacion_id, 99);
+        assert_eq!(respuesta.estaciones[0].addr_tcp, "127.0.0.1:9090");
+    }
 }
