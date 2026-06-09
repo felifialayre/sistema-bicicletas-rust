@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::error::ProcesadorPagosError;
 
+#[allow(dead_code)]
 pub struct ProcesadorPagos {
     pub(crate) addr_tcp: String,
     pub(crate) transacciones: HashMap<String, Transaccion>,

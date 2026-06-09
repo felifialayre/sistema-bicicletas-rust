@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 /// Persiste el log del coordinador a disco en formato JSONL y
 /// lleva un conjunto en memoria de `operacion_id` procesados para idempotencia.
+#[allow(dead_code)]
 pub struct Persistencia {
     nodo_id: u32,
     ruta_log: PathBuf,
@@ -19,11 +20,9 @@ impl Persistencia {
 
         if ruta_log.exists() {
             let archivo = fs::File::open(&ruta_log)?;
-            for linea in BufReader::new(archivo).lines() {
-                if let Ok(linea) = linea {
-                    if let Ok(entrada) = serde_json::from_str::<EntradaLog>(&linea) {
-                        procesados.insert(entrada.operacion_id);
-                    }
+            for linea in BufReader::new(archivo).lines().map_while(Result::ok) {
+                if let Ok(entrada) = serde_json::from_str::<EntradaLog>(&linea) {
+                    procesados.insert(entrada.operacion_id);
                 }
             }
         }
@@ -56,11 +55,9 @@ impl Persistencia {
     pub fn leer_todas(&self) -> Vec<EntradaLog> {
         let mut entradas = Vec::new();
         if let Ok(archivo) = fs::File::open(&self.ruta_log) {
-            for linea in BufReader::new(archivo).lines() {
-                if let Ok(linea) = linea {
-                    if let Ok(entrada) = serde_json::from_str(&linea) {
-                        entradas.push(entrada);
-                    }
+            for linea in BufReader::new(archivo).lines().map_while(Result::ok) {
+                if let Ok(entrada) = serde_json::from_str(&linea) {
+                    entradas.push(entrada);
                 }
             }
         }

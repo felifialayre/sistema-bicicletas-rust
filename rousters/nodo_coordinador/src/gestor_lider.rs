@@ -1,4 +1,4 @@
-use actix::{Actor, Addr, Context, Message};
+use actix::{Actor, Addr, Context, Handler, Message};
 use common::RolNodo;
 use network::CommunicationHandler;
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ pub struct IniciarHeartbeats;
 #[rtype(result = "()")]
 pub struct DetenerHeartbeats;
 
+#[allow(dead_code)]
 pub struct GestorLider {
     pub(crate) id_propio: u32,
     pub(crate) rol: RolNodo,
@@ -42,4 +43,20 @@ impl GestorLider {
 
 impl Actor for GestorLider {
     type Context = Context<Self>;
+}
+
+impl Handler<IniciarHeartbeats> for GestorLider {
+    type Result = ();
+
+    fn handle(&mut self, _msg: IniciarHeartbeats, _ctx: &mut Self::Context) {
+        log::info!("GestorLider {}: iniciando heartbeats", self.id_propio);
+    }
+}
+
+impl Handler<DetenerHeartbeats> for GestorLider {
+    type Result = ();
+
+    fn handle(&mut self, _msg: DetenerHeartbeats, _ctx: &mut Self::Context) {
+        log::info!("GestorLider {}: deteniendo heartbeats", self.id_propio);
+    }
 }

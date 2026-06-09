@@ -2,6 +2,7 @@ use common::RolNodo;
 use log::info;
 
 use super::NodoCoordinador;
+use crate::gestor_lider::IniciarHeartbeats;
 
 impl NodoCoordinador {
     pub(crate) fn iniciar_eleccion(&mut self) {
@@ -20,7 +21,14 @@ impl NodoCoordinador {
         self.id_lider = Some(self.id);
         self.addr_lider = Some(self.bind_addr.clone());
         self.en_eleccion = false;
+
+        if let Some(ref addr) = self.gestor_lider {
+            addr.do_send(IniciarHeartbeats);
+        }
     }
 
-    pub(crate) fn recuperar_estado_global(&mut self) {}
+    #[allow(dead_code)]
+    pub(crate) fn recuperar_estado_global(&mut self) {
+        info!("Nodo {}: recuperando estado global (pendiente de implementación TCP)", self.id);
+    }
 }

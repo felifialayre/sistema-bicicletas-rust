@@ -10,6 +10,7 @@ use crate::administrador_red::AdministradorRed;
 use crate::slot_actor::SlotActor;
 
 /// Actor principal de la estación física.
+#[allow(dead_code)]
 pub struct EstacionActor {
     pub(crate) id: u32,
     pub(crate) coordenadas: Coordenadas,

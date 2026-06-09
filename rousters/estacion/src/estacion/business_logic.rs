@@ -91,6 +91,7 @@ impl EstacionActor {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn verificar_robos(&self) {
         let ahora = timestamp_secs();
         if ahora == 0 {

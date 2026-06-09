@@ -1,5 +1,5 @@
 mod actor_impls;
-mod business_logic;
+mod logica_negocio;
 mod message_handlers;
 
 use actix::{Addr, Message};
@@ -19,6 +19,7 @@ pub struct IniciarEleccion;
 
 #[derive(Message)]
 #[rtype(result = "()")]
+#[allow(dead_code)]
 pub struct NotificarFalloNodo {
     pub nodo_id: u32,
 }
@@ -26,6 +27,7 @@ pub struct NotificarFalloNodo {
 pub struct NodoCoordinador {
     pub(crate) id: u32,
     pub(crate) bind_addr: String,
+    #[allow(dead_code)]
     pub(crate) vecinos: Vec<(u32, String)>,
     pub(crate) nodos_vecinos: HashMap<u32, Addr<CommunicationHandler>>,
 
@@ -57,6 +59,19 @@ impl NodoCoordinador {
             gestor_lider: None,
             en_eleccion: false,
         }
+    }
+
+    pub fn set_sub_actores(
+        &mut self,
+        gestor_log: Addr<GestorLog>,
+        gestor_registro: Addr<GestorRegistro>,
+        gestor_consultas_app: Addr<GestorConsultasApp>,
+        gestor_lider: Addr<GestorLider>,
+    ) {
+        self.gestor_log = Some(gestor_log);
+        self.gestor_registro = Some(gestor_registro);
+        self.gestor_consultas_app = Some(gestor_consultas_app);
+        self.gestor_lider = Some(gestor_lider);
     }
 
     pub fn agregar_vecino(&mut self, nodo_id: u32, handler: Addr<CommunicationHandler>) {

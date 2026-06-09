@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 
 use crate::estacion::EstacionActor;
 
+#[allow(dead_code)]
 pub struct AdministradorRed {
     pub(crate) addr_estacion: Addr<EstacionActor>,
     pub(crate) addr_lider: Option<String>,
@@ -14,6 +15,7 @@ pub struct AdministradorRed {
     pub(crate) conectado_banco: bool,
 }
 
+#[allow(dead_code)]
 impl AdministradorRed {
     pub fn new(addr_estacion: Addr<EstacionActor>, addr_banco: String) -> Self {
         Self {

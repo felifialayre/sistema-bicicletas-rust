@@ -1,5 +1,7 @@
 use actix::{Actor, Context, Handler, Message, MessageResult};
-use common::{timestamp_secs, EntradaLog, EstadoBici, LockHolder};
+use common::{
+    timestamp_secs, EntradaLog, EstadoBici, EstadoBicicleta, LockHolder, TipoEvento,
+};
 use std::collections::{HashMap, VecDeque};
 
 use crate::persistencia::Persistencia;
@@ -11,6 +13,7 @@ pub enum ResultadoOtorgar {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum ResultadoLiberacion {
     Liberado(Option<(u32, HashMap<u32, EstadoBici>)>),
     Ignorado,
@@ -30,6 +33,16 @@ pub struct ProcesarLiberacion {
     pub operacion_id: String,
     pub estado_actualizado: HashMap<u32, EstadoBici>,
     pub nueva_entrada: EntradaLog,
+}
+
+#[derive(Message)]
+#[rtype(result = "Vec<EntradaLog>")]
+pub struct ObtenerLogCompleto;
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ImportarEntradas {
+    pub entradas: Vec<EntradaLog>,
 }
 
 pub struct GestorLog {
@@ -60,6 +73,43 @@ impl GestorLog {
         self.estado_bicicletas.clone()
     }
 
+    fn reconstruir_estado(&mut self) {
+        self.estado_bicicletas.clear();
+        for entrada in &self.log_operaciones {
+            match entrada.tipo {
+                TipoEvento::Alquiler => {
+                    self.estado_bicicletas.insert(
+                        entrada.bici_id,
+                        EstadoBici {
+                            bici_id: entrada.bici_id,
+                            estado: EstadoBicicleta::Alquilada,
+                            ultima_estacion_conocida: entrada.estacion_id,
+                            usuario_actual: Some(entrada.usuario_id),
+                            timestamp_ultimo_evento: entrada.timestamp,
+                        },
+                    );
+                }
+                TipoEvento::Devolucion => {
+                    self.estado_bicicletas.insert(
+                        entrada.bici_id,
+                        EstadoBici {
+                            bici_id: entrada.bici_id,
+                            estado: EstadoBicicleta::Disponible,
+                            ultima_estacion_conocida: entrada.estacion_id,
+                            usuario_actual: None,
+                            timestamp_ultimo_evento: entrada.timestamp,
+                        },
+                    );
+                }
+                TipoEvento::RoboDetectado => {
+                    if let Some(bici) = self.estado_bicicletas.get_mut(&entrada.bici_id) {
+                        bici.estado = EstadoBicicleta::PosibleRobo;
+                        bici.timestamp_ultimo_evento = entrada.timestamp;
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Actor for GestorLog {
@@ -89,9 +139,8 @@ impl Handler<ProcesarLiberacion> for GestorLog {
         }
         self.estado_bicicletas = msg.estado_actualizado;
 
-        match &self.persistencia.registrar_entrada(&msg.nueva_entrada){
-            Err(e) => log::error!("Error persistiendo entrada: {}", e),
-            Ok(()) => {}
+        if let Err(e) = &self.persistencia.registrar_entrada(&msg.nueva_entrada) {
+            log::error!("Error persistiendo entrada: {}", e);
         }
 
         self.log_operaciones.push(msg.nueva_entrada);
@@ -109,6 +158,30 @@ impl Handler<ProcesarLiberacion> for GestorLog {
     }
 }
 
+impl Handler<ObtenerLogCompleto> for GestorLog {
+    type Result = MessageResult<ObtenerLogCompleto>;
+
+    fn handle(&mut self, _msg: ObtenerLogCompleto, _: &mut Context<Self>) -> Self::Result {
+        MessageResult(self.persistencia.leer_todas())
+    }
+}
+
+impl Handler<ImportarEntradas> for GestorLog {
+    type Result = ();
+
+    fn handle(&mut self, msg: ImportarEntradas, _: &mut Context<Self>) {
+        for entrada in msg.entradas {
+            if !self.persistencia.esta_procesado(&entrada.operacion_id) {
+                match self.persistencia.registrar_entrada(&entrada) {
+                    Ok(()) => self.log_operaciones.push(entrada),
+                    Err(e) => log::error!("Error importando entrada: {}", e),
+                }
+            }
+        }
+        self.reconstruir_estado();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +189,7 @@ mod tests {
     use common::TipoEvento;
 
     fn nuevo_gestor(nodo_id: u32) -> GestorLog {
+        let _ = std::fs::remove_file(format!("log_coordinador_{}.jsonl", nodo_id));
         GestorLog::new(Persistencia::new(nodo_id).unwrap())
     }
 
@@ -217,5 +291,77 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(res, ResultadoLiberacion::Ignorado));
+    }
+
+    #[actix_rt::test]
+    async fn importar_entradas_reconstruye_estado() {
+        let gestor = nuevo_gestor(9006).start();
+
+        let alquiler = EntradaLog {
+            operacion_id: "alq-1".into(),
+            tipo: TipoEvento::Alquiler,
+            bici_id: 10,
+            usuario_id: 1,
+            estacion_id: 1,
+            timestamp: 1000,
+            monto: None,
+        };
+        let devolucion = EntradaLog {
+            operacion_id: "dev-1".into(),
+            tipo: TipoEvento::Devolucion,
+            bici_id: 10,
+            usuario_id: 1,
+            estacion_id: 2,
+            timestamp: 2000,
+            monto: Some(5.0),
+        };
+
+        gestor
+            .send(ImportarEntradas {
+                entradas: vec![alquiler, devolucion],
+            })
+            .await
+            .unwrap();
+
+        let log = gestor.send(ObtenerLogCompleto).await.unwrap();
+        assert_eq!(log.len(), 2);
+
+        let res = gestor
+            .send(OtorgarLock {
+                estacion_id: 1,
+                operacion_id: "op-check".into(),
+            })
+            .await
+            .unwrap();
+        match res {
+            ResultadoOtorgar::Otorgado(estado) => {
+                let bici = estado.get(&10).unwrap();
+                assert!(matches!(bici.estado, EstadoBicicleta::Disponible));
+                assert_eq!(bici.usuario_actual, None);
+            }
+            _ => panic!("esperaba Otorgado"),
+        }
+    }
+
+    #[actix_rt::test]
+    async fn importar_entradas_idempotente() {
+        let gestor = nuevo_gestor(9007).start();
+
+        let entrada = entrada_dummy("dup-op");
+        gestor
+            .send(ImportarEntradas {
+                entradas: vec![entrada.clone()],
+            })
+            .await
+            .unwrap();
+        gestor
+            .send(ImportarEntradas {
+                entradas: vec![entrada],
+            })
+            .await
+            .unwrap();
+
+        let log = gestor.send(ObtenerLogCompleto).await.unwrap();
+        assert_eq!(log.len(), 1);
     }
 }

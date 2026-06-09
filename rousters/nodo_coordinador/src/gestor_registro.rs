@@ -19,6 +19,7 @@ pub struct ActualizarEstado {
     pub timestamp: u64,
 }
 
+#[allow(dead_code)]
 pub struct GestorRegistro {
     pub(crate) estaciones_registradas: HashMap<u32, InfoEstacionRegistrada>,
     pub(crate) cache_estado_estaciones: HashMap<u32, EstadoSlotsEstacion>,

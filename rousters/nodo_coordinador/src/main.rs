@@ -1,22 +1,26 @@
-mod nodo_coordinador;
-mod gestor_log;
-mod gestor_registro;
+mod error;
 mod gestor_consultas_app;
 mod gestor_lider;
+mod gestor_log;
+mod gestor_registro;
+mod nodo_coordinador;
 mod persistencia;
-mod error;
 
 use actix::Actor;
-use crate::error::NodoCoordinadorError;
-use crate::nodo_coordinador::NodoCoordinador;
 use common::parse_arg;
-use log::{error, info};
-use std::env;
+use log::info;
+
+use crate::gestor_consultas_app::GestorConsultasApp;
+use crate::gestor_lider::GestorLider;
+use crate::gestor_log::GestorLog;
+use crate::gestor_registro::GestorRegistro;
+use crate::nodo_coordinador::NodoCoordinador;
+use crate::persistencia::Persistencia;
 
 #[actix_rt::main]
 async fn main() {
     env_logger::init();
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = std::env::args().collect();
 
     let nodo_id: u32 = parse_arg(&args[1], "nodo_id");
     let bind_addr = &args[2];
@@ -30,37 +34,23 @@ async fn main() {
             continue;
         }
         let mut partes = parte.split(':');
-        let id_str = match partes.next() {
-            Some(v) => v,
-            None => {
-                error!(
-                    "{}",
-                    NodoCoordinadorError::ParseError(format!(
-                        "formato de vecino inválido, se esperaba 'id:addr', se obtuvo '{}'",
-                        parte
-                    ))
-                );
-                std::process::exit(1);
-            }
-        };
+        let id_str = partes.next().unwrap_or("");
         let id: u32 = parse_arg(id_str, "vecino_id");
-        let addr = match partes.next() {
-            Some(v) => v.to_string(),
-            None => {
-                error!(
-                    "{}",
-                    NodoCoordinadorError::ParseError(format!(
-                        "vecino '{}' no tiene dirección",
-                        parte
-                    ))
-                );
-                std::process::exit(1);
-            }
-        };
+        let addr = partes
+            .next()
+            .unwrap_or("")
+            .to_string();
         vecinos.push((id, addr));
     }
 
-    let nodo = NodoCoordinador::new(nodo_id, bind_addr.to_string(), vecinos);
+    let persistencia = Persistencia::new(nodo_id).expect("Error creando persistencia");
+    let gestor_log = GestorLog::new(persistencia).start();
+    let gestor_registro = GestorRegistro::new(5.0).start();
+    let gestor_consultas_app = GestorConsultasApp::new(gestor_registro.clone()).start();
+    let gestor_lider = GestorLider::new(nodo_id).start();
+
+    let mut nodo = NodoCoordinador::new(nodo_id, bind_addr.to_string(), vecinos);
+    nodo.set_sub_actores(gestor_log, gestor_registro, gestor_consultas_app, gestor_lider);
     let _addr = nodo.start();
 
     if let Err(e) = tokio::signal::ctrl_c().await {

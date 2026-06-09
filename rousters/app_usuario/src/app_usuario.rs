@@ -7,6 +7,7 @@ use log::warn;
 
 use crate::error::AppUsuarioError;
 
+#[allow(dead_code)]
 pub struct AppUsuario {
     pub(crate) usuario_id: u32,
     pub(crate) coordenadas: Coordenadas,
@@ -47,7 +48,7 @@ impl Handler<InfoLider> for AppUsuario {
 impl Handler<RespuestaDisponibilidadCercana> for AppUsuario {
     type Result = ();
 
-    fn handle(&mut self, msg: RespuestaDisponibilidadCercana, _ctx: &mut Self::Context) {
+    fn handle(&mut self, _msg: RespuestaDisponibilidadCercana, _ctx: &mut Self::Context) {
         // Guardar estaciones disponibles para mostrar al usuario
     }
 }

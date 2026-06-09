@@ -3,6 +3,7 @@ use log::info;
 
 use super::EstacionActor;
 
+#[allow(dead_code)]
 impl EstacionActor {
     pub(crate) fn handle_solicitar_alquiler(
         &mut self,

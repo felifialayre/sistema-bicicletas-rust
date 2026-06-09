@@ -5,12 +5,14 @@ use std::path::PathBuf;
 
 /// Persiste operaciones pendientes a disco en formato JSONL.
 /// Se usa para Store and Forward cuando no hay conexión con el coordinador.
+#[allow(dead_code)]
 pub struct AlmacenLocal {
     estacion_id: u32,
     ruta: PathBuf,
     pendientes: HashSet<String>,
 }
 
+#[allow(dead_code)]
 impl AlmacenLocal {
     pub fn new(estacion_id: u32) -> std::io::Result<Self> {
         let ruta = PathBuf::from(format!("log_estacion_{}.jsonl", estacion_id));
@@ -18,10 +20,8 @@ impl AlmacenLocal {
 
         if ruta.exists() {
             let archivo = fs::File::open(&ruta)?;
-            for linea in BufReader::new(archivo).lines() {
-                if let Ok(linea) = linea {
-                    pendientes.insert(linea);
-                }
+            for linea in BufReader::new(archivo).lines().map_while(Result::ok) {
+                pendientes.insert(linea);
             }
         }
 

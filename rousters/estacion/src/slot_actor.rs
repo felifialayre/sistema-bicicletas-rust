@@ -10,6 +10,7 @@ pub struct SlotActor {
     pub(crate) addr_estacion: Addr<EstacionActor>,
 }
 
+#[allow(dead_code)]
 impl SlotActor {
     pub fn new(slot_id: u32, addr_estacion: Addr<EstacionActor>) -> Self {
         Self {
