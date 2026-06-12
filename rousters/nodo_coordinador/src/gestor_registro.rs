@@ -2,6 +2,7 @@ use actix::{Actor, Context, Handler, Message, MessageResult};
 use common::{ConsultarDisponibilidadCercana, Coordenadas, EstadoSlotsEstacion, InfoEstacionDisponibilidad, InfoEstacionRegistrada, RespuestaDisponibilidadCercana};
 use std::collections::HashMap;
 
+/// Solicitud para registrar una estación en el coordinador.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct RegistrarEstacion {
@@ -10,6 +11,7 @@ pub struct RegistrarEstacion {
     pub addr_tcp: String,
 }
 
+/// Solicitud para actualizar el estado cacheado de los slots de una estación.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ActualizarEstado {
@@ -19,6 +21,13 @@ pub struct ActualizarEstado {
     pub timestamp: u64,
 }
 
+/// Sub-actor del `NodoCoordinador` responsable del registro de estaciones
+/// y del caché de estado de slots.
+///
+/// Mantiene:
+/// - `estaciones_registradas`: mapa de estaciones conocidas con sus coordenadas.
+/// - `cache_estado_estaciones`: caché del último estado reportado por cada estación.
+/// - Búsqueda de estaciones cercanas por distancia (fórmula de Haversine).
 #[allow(dead_code)]
 pub struct GestorRegistro {
     pub(crate) estaciones_registradas: HashMap<u32, InfoEstacionRegistrada>,
@@ -27,6 +36,10 @@ pub struct GestorRegistro {
 }
 
 impl GestorRegistro {
+    /// Crea un nuevo `GestorRegistro`.
+    ///
+    /// # Arguments
+    /// - `radio_vecindad_km`: radio en kilómetros para considerar dos estaciones vecinas.
     pub fn new(radio_vecindad_km: f64) -> Self {
         Self {
             estaciones_registradas: HashMap::new(),
@@ -35,6 +48,17 @@ impl GestorRegistro {
         }
     }
 
+    /// Busca estaciones registradas dentro de un radio de coordenadas dado.
+    ///
+    /// Usa la fórmula de Haversine para calcular distancias.
+    /// El resultado incluye la disponibilidad cacheada de cada estación.
+    ///
+    /// # Arguments
+    /// - `coords_usuario`: coordenadas del punto de referencia.
+    /// - `radio_km`: radio máximo de búsqueda en kilómetros.
+    ///
+    /// # Returns
+    /// - `Vec<InfoEstacionDisponibilidad>`: estaciones dentro del radio.
     pub fn buscar_estaciones_cercanas(
         &self,
         coords_usuario: &Coordenadas,
@@ -70,6 +94,8 @@ impl Actor for GestorRegistro {
     type Context = Context<Self>;
 }
 
+/// Calcula la distancia en kilómetros entre dos coordenadas usando la
+/// fórmula de Haversine.
 fn calcular_distancia(c1: &Coordenadas, c2: &Coordenadas) -> f64 {
     let radio_tierra_km = 6371.0;
     let d_lat = (c2.latitud - c1.latitud).to_radians();
@@ -81,6 +107,7 @@ fn calcular_distancia(c1: &Coordenadas, c2: &Coordenadas) -> f64 {
     radio_tierra_km * c
 }
 
+/// Registra una estación en el mapa de estaciones conocidas.
 impl Handler<RegistrarEstacion> for GestorRegistro {
     type Result = ();
 
@@ -96,6 +123,7 @@ impl Handler<RegistrarEstacion> for GestorRegistro {
     }
 }
 
+/// Actualiza el caché de estado de slots de una estación.
 impl Handler<ActualizarEstado> for GestorRegistro {
     type Result = ();
 
@@ -111,6 +139,7 @@ impl Handler<ActualizarEstado> for GestorRegistro {
     }
 }
 
+/// Responde con las estaciones cercanas a las coordenadas dadas.
 impl Handler<ConsultarDisponibilidadCercana> for GestorRegistro {
     type Result = MessageResult<ConsultarDisponibilidadCercana>;
 

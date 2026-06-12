@@ -1,3 +1,10 @@
+//! Punto de entrada del proceso `NodoCoordinador`.
+//!
+//! Recibe por argumentos: `nodo_id`, `bind_addr` y lista de vecinos
+//! en formato `id:addr,id:addr,...`. Inicializa los cuatro sub-actores
+//! (`GestorLog`, `GestorRegistro`, `GestorConsultasApp`, `GestorLider`),
+//! los inyecta en el `NodoCoordinador` y lo inicia.
+
 mod error;
 mod gestor_consultas_app;
 mod gestor_lider;

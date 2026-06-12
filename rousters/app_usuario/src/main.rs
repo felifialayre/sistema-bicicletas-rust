@@ -1,3 +1,9 @@
+//! Punto de entrada del proceso `AppUsuario`.
+//!
+//! Recibe por argumentos: `usuario_id` y lista de direcciones TCP del
+//! clúster coordinador. Inicializa el actor `AppUsuario` y espera
+//! la señal de terminación.
+
 mod app_usuario;
 mod error;
 

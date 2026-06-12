@@ -1,3 +1,9 @@
+//! Actor principal del proceso `Estacion`.
+//!
+//! Contiene la lógica de negocio de alquiler y devolución, delega la
+//! comunicación externa a `AdministradorRed` y maneja los `SlotActor`
+//! internos.
+
 mod actor_impls;
 mod business_logic;
 mod message_handlers;
@@ -10,20 +16,40 @@ use crate::administrador_red::AdministradorRed;
 use crate::slot_actor::SlotActor;
 
 /// Actor principal de la estación física.
+///
+/// Gestiona los slots, las bicicletas prestadas, la conexión con el líder
+/// del clúster coordinador y con el procesador de pagos.
 #[allow(dead_code)]
 pub struct EstacionActor {
+    /// Identificador único de la estación.
     pub(crate) id: u32,
+    /// Coordenadas geográficas.
     pub(crate) coordenadas: Coordenadas,
+    /// Direcciones de los actores `SlotActor` (uno por slot físico).
     pub(crate) slots: Vec<Addr<SlotActor>>,
+    /// Estado de cada slot: `Libre` u `Ocupado(bici_id)`.
     pub(crate) estado_slots: Vec<EstadoSlot>,
+    /// Mapa de bicicletas prestadas actualmente (bici_id → InfoPrestamo).
     pub(crate) bicicletas_prestadas: HashMap<u32, InfoPrestamo>,
+    /// Dirección del `AdministradorRed` (creado al conectar con el coordinador).
     pub(crate) addr_admin_red: Option<Addr<AdministradorRed>>,
+    /// Dirección TCP del `ProcesadorPagos`.
     pub(crate) addr_procesador_pagos: String,
+    /// Lista de direcciones TCP del clúster coordinador.
     pub(crate) coordinadores: Vec<String>,
+    /// Dirección TCP del líder actual (descubierto dinámicamente).
     pub(crate) addr_lider_actual: Option<String>,
 }
 
 impl EstacionActor {
+    /// Crea una nueva estación.
+    ///
+    /// # Arguments
+    /// - `id`: identificador único de la estación.
+    /// - `cant_slots`: cantidad de slots físicos.
+    /// - `_bind_addr`: dirección TCP donde escuchar (reservada para network).
+    /// - `coordinadores`: direcciones TCP del clúster coordinador.
+    /// - `addr_banco`: dirección TCP del `ProcesadorPagos`.
     pub fn new(
         id: u32,
         cant_slots: u32,

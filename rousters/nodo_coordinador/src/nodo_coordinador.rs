@@ -1,3 +1,10 @@
+//! Actor principal del proceso `NodoCoordinador`.
+//!
+//! Actúa como **fachada** del clúster coordinador: recibe los mensajes
+//! entrantes (por TCP o por mensajes internos de Actix) y los redirige
+//! al sub-actor correspondiente (`GestorLog`, `GestorRegistro`,
+//! `GestorConsultasApp`, `GestorLider`).
+
 mod actor_impls;
 mod logica_negocio;
 mod message_handlers;
@@ -13,10 +20,12 @@ use crate::gestor_lider::GestorLider;
 use crate::gestor_log::GestorLog;
 use crate::gestor_registro::GestorRegistro;
 
+/// Mensaje interno para iniciar una elección Bully.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct IniciarEleccion;
 
+/// Mensaje interno para notificar la caída de un nodo vecino.
 #[derive(Message)]
 #[rtype(result = "()")]
 #[allow(dead_code)]
@@ -24,26 +33,48 @@ pub struct NotificarFalloNodo {
     pub nodo_id: u32,
 }
 
+/// Fachada del nodo coordinador.
+///
+/// Delega cada tipo de mensaje al sub-actor responsable:
+/// - Lock del log → `GestorLog`
+/// - Registro de estaciones → `GestorRegistro`
+/// - Consultas de app → `GestorConsultasApp`
+/// - Liderazgo y Bully → `GestorLider`
 pub struct NodoCoordinador {
+    /// Identificador único del nodo.
     pub(crate) id: u32,
+    /// Dirección TCP donde escucha este nodo.
     pub(crate) bind_addr: String,
+    /// Lista de vecinos (id, addr_tcp) conocida al arrancar.
     #[allow(dead_code)]
     pub(crate) vecinos: Vec<(u32, String)>,
+    /// Mapa de vecinos con conexión TCP activa.
     pub(crate) nodos_vecinos: HashMap<u32, Addr<CommunicationHandler>>,
-
+    /// Rol actual dentro del clúster.
     pub(crate) rol: RolNodo,
+    /// ID del líder actual (si se conoce).
     pub(crate) id_lider: Option<u32>,
+    /// Dirección TCP del líder actual.
     pub(crate) addr_lider: Option<String>,
-
+    /// Dirección del sub-actor `GestorLog`.
     pub(crate) gestor_log: Option<Addr<GestorLog>>,
+    /// Dirección del sub-actor `GestorRegistro`.
     pub(crate) gestor_registro: Option<Addr<GestorRegistro>>,
+    /// Dirección del sub-actor `GestorConsultasApp`.
     pub(crate) gestor_consultas_app: Option<Addr<GestorConsultasApp>>,
+    /// Dirección del sub-actor `GestorLider`.
     pub(crate) gestor_lider: Option<Addr<GestorLider>>,
-
+    /// Indica si el nodo está participando en una elección Bully.
     pub(crate) en_eleccion: bool,
 }
 
 impl NodoCoordinador {
+    /// Crea un nuevo `NodoCoordinador` sin sub-actores.
+    ///
+    /// # Arguments
+    /// - `id`: identificador único del nodo.
+    /// - `bind_addr`: dirección TCP de escucha.
+    /// - `vecinos`: pares `(id, addr_tcp)` del resto del clúster.
     pub fn new(id: u32, bind_addr: String, vecinos: Vec<(u32, String)>) -> Self {
         Self {
             id,
@@ -61,6 +92,7 @@ impl NodoCoordinador {
         }
     }
 
+    /// Configura los cuatro sub-actores después de crearlos.
     pub fn set_sub_actores(
         &mut self,
         gestor_log: Addr<GestorLog>,
@@ -74,6 +106,7 @@ impl NodoCoordinador {
         self.gestor_lider = Some(gestor_lider);
     }
 
+    /// Registra un vecino con conexión TCP activa.
     pub fn agregar_vecino(&mut self, nodo_id: u32, handler: Addr<CommunicationHandler>) {
         info!("NodoCoordinador {}: registrando vecino {}", self.id, nodo_id);
         self.nodos_vecinos.insert(nodo_id, handler);

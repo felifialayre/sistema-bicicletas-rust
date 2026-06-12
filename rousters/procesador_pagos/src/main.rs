@@ -1,3 +1,8 @@
+//! Punto de entrada del proceso `ProcesadorPagos`.
+//!
+//! Recibe por argumento la dirección TCP de escucha. Inicializa el actor
+//! `ProcesadorPagos` y espera la señal de terminación.
+
 mod procesador_pagos;
 mod error;
 

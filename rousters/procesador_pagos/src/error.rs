@@ -1,7 +1,9 @@
 use std::fmt;
 
+/// Errores específicos del módulo `ProcesadorPagos`.
 #[derive(Debug)]
 pub enum ProcesadorPagosError {
+    /// Error al obtener el timestamp del sistema.
     SystemTime(String),
 }
 

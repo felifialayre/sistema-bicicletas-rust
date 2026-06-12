@@ -17,14 +17,14 @@ impl Actor for NodoCoordinador {
     }
 }
 
-// ── TCP dispatch ─────────────────────────────────────────────
-
+/// Despacha un mensaje recibido por TCP (pendiente de implementación).
 impl Handler<MensajeRecibido> for NodoCoordinador {
     type Result = ();
 
     fn handle(&mut self, _msg: MensajeRecibido, _ctx: &mut Self::Context) {}
 }
 
+/// Registra un vecino cuando se establece una conexión TCP con él.
 impl Handler<ActorConnected> for NodoCoordinador {
     type Result = ();
 
@@ -33,14 +33,15 @@ impl Handler<ActorConnected> for NodoCoordinador {
     }
 }
 
+/// Maneja un error de conexión TCP (no implementado tdvía).
 impl Handler<ErrorConexion> for NodoCoordinador {
     type Result = ();
 
     fn handle(&mut self, _msg: ErrorConexion, _ctx: &mut Self::Context) {}
 }
 
-// ── Internos ────────────────────────────────────────────────
 
+/// Inicia una elección Bully.
 impl Handler<IniciarEleccion> for NodoCoordinador {
     type Result = ();
 
@@ -49,12 +50,14 @@ impl Handler<IniciarEleccion> for NodoCoordinador {
     }
 }
 
+/// Procesa la notificación de caída de un nodo vecino (pendiente).
 impl Handler<NotificarFalloNodo> for NodoCoordinador {
     type Result = ();
 
     fn handle(&mut self, _msg: NotificarFalloNodo, _ctx: &mut Self::Context) {}
 }
 
+/// Procesa un mensaje `Eleccion` del algoritmo Bully.
 impl Handler<Eleccion> for NodoCoordinador {
     type Result = ();
 
@@ -63,6 +66,7 @@ impl Handler<Eleccion> for NodoCoordinador {
     }
 }
 
+/// Procesa un `Ok` en respuesta a una elección Bully.
 impl Handler<OkBully> for NodoCoordinador {
     type Result = ();
 
@@ -71,6 +75,7 @@ impl Handler<OkBully> for NodoCoordinador {
     }
 }
 
+/// Procesa el anuncio de un nuevo coordinador.
 impl Handler<Coordinador> for NodoCoordinador {
     type Result = ();
 
@@ -79,6 +84,7 @@ impl Handler<Coordinador> for NodoCoordinador {
     }
 }
 
+/// Responde quién es el líder actual.
 impl Handler<QuienEsLider> for NodoCoordinador {
     type Result = MessageResult<QuienEsLider>;
 
@@ -90,6 +96,9 @@ impl Handler<QuienEsLider> for NodoCoordinador {
         MessageResult(self.handle_quien_es_lider())
     }
 }
+/// Procesa un pedido de lock del log (solo si es líder).
+///
+/// Delega al `GestorLog` el otorgamiento o encolado de la solicitud.
 impl Handler<PedirLockLog> for NodoCoordinador {
     type Result = ResponseFuture<RespuestaLockLog>;
 
@@ -143,6 +152,9 @@ impl Handler<PedirLockLog> for NodoCoordinador {
     }
 }
 
+/// Procesa la liberación del lock (solo si es líder).
+///
+/// Delega al `GestorLog` la actualización del estado y la persistencia.
 impl Handler<LiberarLockLog> for NodoCoordinador {
     type Result = ResponseFuture<LockLiberado>;
 
@@ -190,6 +202,7 @@ impl Handler<LiberarLockLog> for NodoCoordinador {
     }
 }
 
+/// Registra una estación en el `GestorRegistro`.
 impl Handler<RegistrarEstacion> for NodoCoordinador {
     type Result = ();
 
@@ -208,6 +221,7 @@ impl Handler<RegistrarEstacion> for NodoCoordinador {
     }
 }
 
+/// Procesa una notificación de cambio de estado de una estación.
 impl Handler<NotificarEstadoEstacion> for NodoCoordinador {
     type Result = ();
 
@@ -223,6 +237,7 @@ impl Handler<NotificarEstadoEstacion> for NodoCoordinador {
     }
 }
 
+/// Atiende una consulta de disponibilidad cercana desde una app (solo líder).
 impl Handler<ConsultarDisponibilidadCercana> for NodoCoordinador {
     type Result = ResponseFuture<RespuestaDisponibilidadCercana>;
 
@@ -255,6 +270,7 @@ impl Handler<ConsultarDisponibilidadCercana> for NodoCoordinador {
     }
 }
 
+/// Responde con el log completo (para recuperación post-Bully).
 impl Handler<PedirLogCompleto> for NodoCoordinador {
     type Result = ResponseFuture<LogCompleto>;
 
@@ -274,6 +290,7 @@ impl Handler<PedirLogCompleto> for NodoCoordinador {
     }
 }
 
+/// Importa un log completo recibido de otro nodo (post-Bully).
 impl Handler<LogCompleto> for NodoCoordinador {
     type Result = ();
 

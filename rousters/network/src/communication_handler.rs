@@ -1,7 +1,10 @@
 use actix::{Actor, Addr, Context, Message};
 use common::ActorType;
 
-/// Generic message received over TCP.
+/// Mensaje genérico recibido por TCP, ya deserializado.
+///
+/// Los actores de dominio (`EstacionActor`, `NodoCoordinador`) procesan
+/// este mensaje para despachar la acción correspondiente según `tipo_mensaje`.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct MensajeRecibido {
@@ -10,7 +13,7 @@ pub struct MensajeRecibido {
     pub contenido: String,
 }
 
-/// A new connection has been established with another actor.
+/// Notifica que se estableció una nueva conexión con un actor remoto.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ActorConnected {
@@ -19,7 +22,7 @@ pub struct ActorConnected {
     pub actor_id: u32,
 }
 
-/// A connection error occurred.
+/// Notifica un error en la conexión TCP.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ErrorConexion {
@@ -27,7 +30,7 @@ pub struct ErrorConexion {
     pub error: String,
 }
 
-/// Send a serialized message over a TCP connection.
+/// Solicitud para enviar un mensaje serializado a través de una conexión TCP.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct EnviarMensaje {
@@ -36,7 +39,11 @@ pub struct EnviarMensaje {
     pub destino: String,
 }
 
-/// Bidirectional TCP actor that wraps a single connection.
+ /// Actor que envuelve una conexión TCP bidireccional.
+///
+/// Recibe mensajes serializados del otro extremo y los reenvía como
+/// [`MensajeRecibido`] al actor de dominio correspondiente.
+/// También recibe [`EnviarMensaje`] para escribir en el socket.
 pub struct CommunicationHandler;
 
 impl Default for CommunicationHandler {

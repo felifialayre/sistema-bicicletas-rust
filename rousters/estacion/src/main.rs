@@ -1,3 +1,10 @@
+//! Punto de entrada del proceso `Estacion`.
+//!
+//! Recibe por argumentos: `estacion_id`, `cant_slots`, `bind_addr`,
+//! lista de direcciones TCP del clúster coordinador y dirección TCP
+//! del `ProcesadorPagos`. Inicializa el actor `EstacionActor` y
+//! espera la señal de terminación.
+
 mod estacion;
 mod slot_actor;
 mod administrador_red;

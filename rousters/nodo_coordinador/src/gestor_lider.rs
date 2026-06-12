@@ -6,27 +6,43 @@ use std::collections::HashMap;
 use crate::gestor_log::GestorLog;
 use crate::gestor_registro::GestorRegistro;
 
+/// Mensaje interno para iniciar el envío periódico de heartbeats al líder.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct IniciarHeartbeats;
 
+/// Mensaje interno para detener el envío periódico de heartbeats.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct DetenerHeartbeats;
 
+/// Sub-actor del `NodoCoordinador` responsable de la identidad de líder,
+/// el algoritmo Bully, heartbeats y la sincronización con la réplica.
 #[allow(dead_code)]
 pub struct GestorLider {
+    /// ID del nodo propio.
     pub(crate) id_propio: u32,
+    /// Rol actual dentro del clúster.
     pub(crate) rol: RolNodo,
+    /// ID del líder actual.
     pub(crate) id_lider: u32,
+    /// Dirección TCP del líder actual.
     pub(crate) addr_lider: Option<String>,
+    /// Dirección TCP de la réplica designada.
     pub(crate) addr_replica: Option<String>,
+    /// Mapa de vecinos con conexión activa.
     pub(crate) nodos_vecinos: HashMap<u32, Addr<CommunicationHandler>>,
+    /// Dirección del `GestorLog` para replicación.
     pub(crate) addr_gestor_log: Option<Addr<GestorLog>>,
+    /// Dirección del `GestorRegistro` para replicación.
     pub(crate) addr_gestor_registro: Option<Addr<GestorRegistro>>,
 }
 
 impl GestorLider {
+    /// Crea un nuevo `GestorLider`.
+    ///
+    /// # Arguments
+    /// - `id_propio`: identificador del nodo en el clúster.
     pub fn new(id_propio: u32) -> Self {
         Self {
             id_propio,
@@ -45,6 +61,7 @@ impl Actor for GestorLider {
     type Context = Context<Self>;
 }
 
+/// Inicia los heartbeats hacia el líder (pendiente de implementación real).
 impl Handler<IniciarHeartbeats> for GestorLider {
     type Result = ();
 
@@ -53,6 +70,7 @@ impl Handler<IniciarHeartbeats> for GestorLider {
     }
 }
 
+/// Detiene los heartbeats hacia el líder (pendiente de implementación real).
 impl Handler<DetenerHeartbeats> for GestorLider {
     type Result = ();
 

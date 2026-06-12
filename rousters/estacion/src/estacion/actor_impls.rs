@@ -19,18 +19,21 @@ impl Actor for EstacionActor {
 
 // ── TCP dispatch ─────────────────────────────────────────────
 
+/// Despacha un mensaje recibido por TCP hacia el handler correspondiente.
 impl Handler<MensajeRecibido> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, _msg: MensajeRecibido, _ctx: &mut Self::Context) {}
 }
 
+/// Notifica que se estableció una conexión con otro actor remoto.
 impl Handler<ActorConnected> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, _msg: ActorConnected, _ctx: &mut Self::Context) {}
 }
 
+/// Maneja un error de conexión TCP.
 impl Handler<ErrorConexion> for EstacionActor {
     type Result = ();
 
@@ -39,12 +42,14 @@ impl Handler<ErrorConexion> for EstacionActor {
 
 // ── Slots ───────────────────────────────────────────────────
 
+/// Notifica que un slot fue ocupado por una bicicleta detectada.
 impl Handler<SlotListo> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, _msg: SlotListo, _ctx: &mut Self::Context) {}
 }
 
+/// Notifica que un slot fue liberado exitosamente.
 impl Handler<SlotLiberado> for EstacionActor {
     type Result = ();
 
@@ -53,6 +58,7 @@ impl Handler<SlotLiberado> for EstacionActor {
 
 // ── Mensajes de dominio ─────────────────────────────────────
 
+/// Procesa una solicitud de alquiler de un usuario.
 impl Handler<SolicitarAlquiler> for EstacionActor {
     type Result = MessageResult<SolicitarAlquiler>;
 
@@ -65,6 +71,7 @@ impl Handler<SolicitarAlquiler> for EstacionActor {
     }
 }
 
+/// Procesa una solicitud de devolución de un usuario.
 impl Handler<SolicitarDevolucion> for EstacionActor {
     type Result = MessageResult<SolicitarDevolucion>;
 
@@ -77,6 +84,7 @@ impl Handler<SolicitarDevolucion> for EstacionActor {
     }
 }
 
+/// Recibe confirmación de que una bici fue devuelta en otra estación.
 impl Handler<ConfirmarDevolucion> for EstacionActor {
     type Result = ();
 
@@ -90,6 +98,7 @@ impl Handler<ConfirmarDevolucion> for EstacionActor {
     }
 }
 
+/// Responde a una consulta de estado del líder.
 impl Handler<ConsultarEstado> for EstacionActor {
     type Result = ();
 
@@ -98,18 +107,22 @@ impl Handler<ConsultarEstado> for EstacionActor {
     }
 }
 
+/// Recibe notificación de una nueva estación vecina.
 impl Handler<NuevaEstacionVecina> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, _msg: NuevaEstacionVecina, _ctx: &mut Self::Context) {}
 }
 
+/// Recibe la lista de vecinas existentes al registrarse.
 impl Handler<VecinasExistentes> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, _msg: VecinasExistentes, _ctx: &mut Self::Context) {}
 }
 
+/// Procesa el resultado de una operación sobre el log
+/// (informado por `AdministradorRed`).
 impl Handler<ResultadoOperacionLog> for EstacionActor {
     type Result = ();
 

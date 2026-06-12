@@ -5,6 +5,14 @@ use crate::error::EstacionError;
 use super::EstacionActor;
 
 impl EstacionActor {
+    /// Procesa un alquiler: valida el slot, libera la bici y registra el préstamo.
+    ///
+    /// # Arguments
+    /// - `usuario_id`: identificador del usuario que alquila.
+    /// - `slot_id`: slot desde el que se retira la bici.
+    ///
+    /// # Returns
+    /// - `RespuestaOperacion` con el resultado de la operación.
     pub(crate) fn procesar_alquiler(
         &mut self,
         usuario_id: u32,
@@ -31,7 +39,6 @@ impl EstacionActor {
             },
             EstadoSlot::Ocupado(bici_id) => {
                 let bici_id = *bici_id;
-                // En modo normal: preautorizar pago, tomar lock, modificar snapshot
                 self.estado_slots[idx] = EstadoSlot::Libre;
                 info!(
                     "Estación {}: bici {} alquilada por usuario {}",
@@ -48,6 +55,15 @@ impl EstacionActor {
         }
     }
 
+    /// Procesa una devolución: valida el slot, asegura la bici y elimina el préstamo.
+    ///
+    /// # Arguments
+    /// - `usuario_id`: identificador del usuario que devuelve.
+    /// - `bici_id`: bicicleta que se devuelve.
+    /// - `slot_id`: slot donde se asegura la bici.
+    ///
+    /// # Returns
+    /// - `RespuestaOperacion` con el resultado de la operación.
     pub(crate) fn procesar_devolucion(
         &mut self,
         usuario_id: u32,
@@ -91,6 +107,7 @@ impl EstacionActor {
         }
     }
 
+    /// Verifica si hay bicicletas prestadas por más de 8 horas (posible robo).
     #[allow(dead_code)]
     pub(crate) fn verificar_robos(&self) {
         let ahora = timestamp_secs();

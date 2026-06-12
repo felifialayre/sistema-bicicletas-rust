@@ -8,13 +8,26 @@ use std::collections::HashMap;
 
 use crate::error::ProcesadorPagosError;
 
+/// Actor que simula un procesador de pagos / banco externo.
+///
+/// Es un **mock** que siempre aprueba las operaciones. Mantiene un registro
+/// de todas las transacciones para trazabilidad. Soporta tres operaciones:
+/// - `PreautorizarPago`: retener fondos al iniciar un alquiler.
+/// - `CobrarPago`: cobrar el monto final al completar una devolución.
+/// - `CancelarPago`: cancelar una pre-autorización.
 #[allow(dead_code)]
 pub struct ProcesadorPagos {
+    /// Dirección TCP de escucha.
     pub(crate) addr_tcp: String,
+    /// Mapa de transacciones conocidas.
     pub(crate) transacciones: HashMap<String, Transaccion>,
 }
 
 impl ProcesadorPagos {
+    /// Crea un nuevo `ProcesadorPagos`.
+    ///
+    /// # Arguments
+    /// - `addr_tcp`: dirección TCP donde escuchar conexiones entrantes.
     pub fn new(addr_tcp: String) -> Self {
         Self {
             addr_tcp,
@@ -27,7 +40,10 @@ impl Actor for ProcesadorPagos {
     type Context = Context<Self>;
 }
 
-
+/// Procesa una solicitud de pre-autorización de pago.
+///
+/// Crea una transacción en estado `Preautorizada`. Es idempotente:
+/// si el `transaccion_id` ya existe, responde éxito sin duplicar.
 impl Handler<PreautorizarPago> for ProcesadorPagos {
     type Result = MessageResult<PreautorizarPago>;
 
@@ -67,8 +83,10 @@ impl Handler<PreautorizarPago> for ProcesadorPagos {
     }
 }
 
-
-
+/// Procesa una solicitud de cobro de pago.
+///
+/// Transiciona la transacción de `Preautorizada` a `Cobrada`.
+/// Rechaza transacciones `Cancelada`. Es idempotente para `Cobrada`.
 impl Handler<CobrarPago> for ProcesadorPagos {
     type Result = MessageResult<CobrarPago>;
 
@@ -113,8 +131,10 @@ impl Handler<CobrarPago> for ProcesadorPagos {
     }
 }
 
-
-
+/// Procesa una solicitud de cancelación de pago.
+///
+/// Transiciona la transacción a `Cancelada`, simulando la liberación
+/// de los fondos retenidos.
 impl Handler<CancelarPago> for ProcesadorPagos {
     type Result = MessageResult<CancelarPago>;
 

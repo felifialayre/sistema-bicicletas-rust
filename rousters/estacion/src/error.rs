@@ -1,8 +1,10 @@
 use std::fmt;
 
+/// Errores específicos del módulo `Estacion`.
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum EstacionError {
+    /// Error al obtener el timestamp del sistema.
     SystemTime(String),
 }
 

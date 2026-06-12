@@ -3,11 +3,19 @@ use common::{ConsultarDisponibilidadCercana, RespuestaDisponibilidadCercana};
 
 use crate::gestor_registro::GestorRegistro;
 
+/// Sub-actor del `NodoCoordinador` que atiende consultas de disponibilidad
+/// de las aplicaciones de usuario.
+///
+/// Delega la búsqueda al `GestorRegistro` de forma asincrónica.
 pub struct GestorConsultasApp {
     pub(crate) addr_gestor_registro: Addr<GestorRegistro>,
 }
 
 impl GestorConsultasApp {
+    /// Crea un nuevo `GestorConsultasApp`.
+    ///
+    /// # Arguments
+    /// - `addr_gestor_registro`: dirección del `GestorRegistro` para delegar búsquedas.
     pub fn new(addr_gestor_registro: Addr<GestorRegistro>) -> Self {
         Self {
             addr_gestor_registro,
@@ -19,6 +27,7 @@ impl Actor for GestorConsultasApp {
     type Context = Context<Self>;
 }
 
+/// Responde a una consulta de disponibilidad delegando en `GestorRegistro`.
 impl Handler<ConsultarDisponibilidadCercana> for GestorConsultasApp {
     type Result = ResponseFuture<RespuestaDisponibilidadCercana>;
 

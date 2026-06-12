@@ -3,7 +3,11 @@ use common::{AsegurarSlot, BicicletaDetectada, EstadoSlot, LiberarSlot, SlotLibe
 
 use crate::estacion::EstacionActor;
 
-/// Representa un slot físico de la estación.
+/// Actor que representa un slot físico individual de la estación.
+///
+/// Cada slot puede estar `Libre` u `Ocupado` por una bicicleta.
+/// Responde a eventos simulados de aproximación de bicicletas y
+/// a órdenes de la estación para liberar o asegurar una bici.
 pub struct SlotActor {
     pub(crate) slot_id: u32,
     pub(crate) estado: EstadoSlot,
@@ -12,6 +16,11 @@ pub struct SlotActor {
 
 #[allow(dead_code)]
 impl SlotActor {
+    /// Crea un nuevo `SlotActor`.
+    ///
+    /// # Arguments
+    /// - `slot_id`: identificador del slot dentro de la estación.
+    /// - `addr_estacion`: dirección del `EstacionActor` para notificar eventos.
     pub fn new(slot_id: u32, addr_estacion: Addr<EstacionActor>) -> Self {
         Self {
             slot_id,

@@ -6,19 +6,27 @@ use std::collections::{HashMap, VecDeque};
 
 use crate::persistencia::Persistencia;
 
+/// Resultado de una solicitud de otorgamiento de lock.
 #[derive(Debug, Clone)]
 pub enum ResultadoOtorgar {
+    /// Lock otorgado, incluye el snapshot actual del estado de bicicletas.
     Otorgado(HashMap<u32, EstadoBici>),
+    /// Lock ocupado, la solicitud fue encolada.
     Encolado,
 }
 
+/// Resultado de una liberación de lock.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum ResultadoLiberacion {
+    /// Lock liberado. Si hay un `Some`, se otorgó automáticamente al siguiente
+    /// en la cola: `(estacion_id, snapshot)`.
     Liberado(Option<(u32, HashMap<u32, EstadoBici>)>),
+    /// La liberación fue ignorada (operacion_id no coincidía con el holder).
     Ignorado,
 }
 
+/// Solicitud de otorgamiento del lock del log.
 #[derive(Message)]
 #[rtype(result = "ResultadoOtorgar")]
 pub struct OtorgarLock {
@@ -26,6 +34,7 @@ pub struct OtorgarLock {
     pub operacion_id: String,
 }
 
+/// Solicitud de liberación del lock con el estado actualizado y la nueva entrada.
 #[derive(Message)]
 #[rtype(result = "ResultadoLiberacion")]
 pub struct ProcesarLiberacion {
@@ -35,16 +44,27 @@ pub struct ProcesarLiberacion {
     pub nueva_entrada: EntradaLog,
 }
 
+/// Solicitud para obtener todas las entradas del log persistido.
 #[derive(Message)]
 #[rtype(result = "Vec<EntradaLog>")]
 pub struct ObtenerLogCompleto;
 
+/// Solicitud para importar entradas de log (post-merge en elección Bully).
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ImportarEntradas {
     pub entradas: Vec<EntradaLog>,
 }
 
+/// Sub-actor del `NodoCoordinador` responsable del lock distribuido
+/// y del log global de operaciones.
+///
+/// Mantiene:
+/// - `log_operaciones`: historial completo de eventos.
+/// - `estado_bicicletas`: snapshot derivado del log.
+/// - `lock_holder`: estación que posee el lock (o `None`).
+/// - `cola_espera`: FIFO de estaciones esperando el lock.
+/// - `persistencia`: escritura a disco JSONL idempotente.
 pub struct GestorLog {
     pub(crate) log_operaciones: Vec<EntradaLog>,
     pub(crate) estado_bicicletas: HashMap<u32, EstadoBici>,
@@ -54,6 +74,10 @@ pub struct GestorLog {
 }
 
 impl GestorLog {
+    /// Crea un nuevo `GestorLog` con un estado vacío.
+    ///
+    /// # Arguments
+    /// - `persistencia`: instancia de `Persistencia` para escritura a disco.
     pub fn new(persistencia: Persistencia) -> Self {
         Self {
             log_operaciones: Vec::new(),
@@ -64,6 +88,8 @@ impl GestorLog {
         }
     }
 
+    /// Otorga el lock a una estación, registrando el timestamp y devolviendo
+    /// el snapshot actual del estado de bicicletas.
     fn otorgar_a(&mut self, estacion_id: u32, operacion_id: String) -> HashMap<u32, EstadoBici> {
         self.lock_holder = Some(LockHolder {
             estacion_id,
@@ -73,6 +99,9 @@ impl GestorLog {
         self.estado_bicicletas.clone()
     }
 
+    /// Reconstruye el `estado_bicicletas` a partir del `log_operaciones`.
+    ///
+    /// Se usa después de importar entradas vía `ImportarEntradas`.
     fn reconstruir_estado(&mut self) {
         self.estado_bicicletas.clear();
         for entrada in &self.log_operaciones {
@@ -116,6 +145,7 @@ impl Actor for GestorLog {
     type Context = Context<Self>;
 }
 
+/// Otorga el lock si está libre, o encola la solicitud si está ocupado.
 impl Handler<OtorgarLock> for GestorLog {
     type Result = MessageResult<OtorgarLock>;
 
@@ -129,6 +159,8 @@ impl Handler<OtorgarLock> for GestorLog {
     }
 }
 
+/// Procesa la liberación del lock: actualiza estado, persiste y otorga
+/// al siguiente en la cola si lo hay.
 impl Handler<ProcesarLiberacion> for GestorLog {
     type Result = MessageResult<ProcesarLiberacion>;
 
@@ -158,6 +190,7 @@ impl Handler<ProcesarLiberacion> for GestorLog {
     }
 }
 
+/// Devuelve todas las entradas del log persistido en disco.
 impl Handler<ObtenerLogCompleto> for GestorLog {
     type Result = MessageResult<ObtenerLogCompleto>;
 
@@ -166,6 +199,8 @@ impl Handler<ObtenerLogCompleto> for GestorLog {
     }
 }
 
+/// Importa entradas de log desde otro nodo (post-Bully) y reconstruye
+/// el estado de bicicletas. Es idempotente por `operacion_id`.
 impl Handler<ImportarEntradas> for GestorLog {
     type Result = ();
 

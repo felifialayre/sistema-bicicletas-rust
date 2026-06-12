@@ -3,8 +3,14 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
-/// Persiste operaciones pendientes a disco en formato JSONL.
-/// Se usa para Store and Forward cuando no hay conexión con el coordinador.
+/// Almacenamiento local persistente en formato JSONL para la estación.
+///
+/// Se usa para **Store and Forward**: cuando la estación no tiene conexión
+/// con el coordinador, persiste las operaciones pendientes a disco y las
+/// reenvía al reconectarse. El archivo generado es `log_estacion_{id}.jsonl`.
+///
+/// Mantiene un conjunto en memoria de las líneas ya escritas para evitar
+/// duplicados dentro de una misma sesión.
 #[allow(dead_code)]
 pub struct AlmacenLocal {
     estacion_id: u32,
@@ -14,6 +20,17 @@ pub struct AlmacenLocal {
 
 #[allow(dead_code)]
 impl AlmacenLocal {
+    /// Crea o abre el archivo de log local para la estación.
+    ///
+    /// Si el archivo ya existe, carga las líneas previas en memoria
+    /// para mantener la idempotencia.
+    ///
+    /// # Arguments
+    /// - `estacion_id`: identificador de la estación (define el nombre del archivo).
+    ///
+    /// # Returns
+    /// - `Ok(AlmacenLocal)` si se pudo abrir/crear el archivo.
+    /// - `Err(std::io::Error)` si falla la operación de archivo.
     pub fn new(estacion_id: u32) -> std::io::Result<Self> {
         let ruta = PathBuf::from(format!("log_estacion_{}.jsonl", estacion_id));
         let mut pendientes = HashSet::new();
@@ -32,6 +49,14 @@ impl AlmacenLocal {
         })
     }
 
+    /// Agrega una línea al archivo de log local.
+    ///
+    /// # Arguments
+    /// - `linea`: contenido JSONL a persistir.
+    ///
+    /// # Returns
+    /// - `Ok(())` si se pudo escribir.
+    /// - `Err(std::io::Error)` si falla la escritura.
     pub fn agregar_pendiente(&mut self, linea: &str) -> std::io::Result<()> {
         let mut archivo = OpenOptions::new()
             .create(true)

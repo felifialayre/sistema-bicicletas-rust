@@ -7,16 +7,31 @@ use log::warn;
 
 use crate::error::AppUsuarioError;
 
+/// Actor que simula la aplicación móvil de un usuario.
+///
+/// Se conecta al clúster coordinador para consultar estaciones cercanas
+/// y alquilar o devolver bicicletas. Mantiene el estado del préstamo
+/// activo si corresponde.
 #[allow(dead_code)]
 pub struct AppUsuario {
+    /// Identificador único del usuario.
     pub(crate) usuario_id: u32,
+    /// Coordenadas geográficas del usuario.
     pub(crate) coordenadas: Coordenadas,
+    /// Lista de direcciones TCP del clúster coordinador.
     pub(crate) nodos_coordinador: Vec<String>,
+    /// Dirección TCP del líder actual (descubierta dinámicamente).
     pub(crate) addr_lider_actual: Option<String>,
+    /// Préstamo activo (si el usuario tiene una bicicleta alquilada).
     pub(crate) prestamo_activo: Option<PrestamoActivo>,
 }
 
 impl AppUsuario {
+    /// Crea un nuevo `AppUsuario`.
+    ///
+    /// # Arguments
+    /// - `usuario_id`: identificador único del usuario.
+    /// - `nodos_coordinador`: direcciones TCP del clúster coordinador.
     pub fn new(usuario_id: u32, nodos_coordinador: Vec<String>) -> Self {
         Self {
             usuario_id,
@@ -35,7 +50,7 @@ impl Actor for AppUsuario {
     type Context = Context<Self>;
 }
 
-/// Recibe del coordinador la información de quién es el líder.
+/// Almacena la información del líder cuando el coordinador responde `InfoLider`.
 impl Handler<InfoLider> for AppUsuario {
     type Result = ();
 
@@ -44,7 +59,9 @@ impl Handler<InfoLider> for AppUsuario {
     }
 }
 
-/// Recibe del coordinador la lista de estaciones cercanas con disponibilidad.
+/// Procesa la respuesta del coordinador con estaciones cercanas disponibles.
+///
+/// Pendiente: almacenar las estaciones para mostrarlas al usuario.
 impl Handler<RespuestaDisponibilidadCercana> for AppUsuario {
     type Result = ();
 
@@ -53,7 +70,10 @@ impl Handler<RespuestaDisponibilidadCercana> for AppUsuario {
     }
 }
 
-/// Recibe de la estación el resultado de un alquiler o devolución.
+/// Procesa el resultado de un alquiler o devolución.
+///
+/// Si es exitoso y contiene `bici_id`, registra el préstamo activo.
+/// Si no, limpia el préstamo activo.
 impl Handler<RespuestaOperacion> for AppUsuario {
     type Result = ();
 

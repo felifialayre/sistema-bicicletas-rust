@@ -6,6 +6,9 @@ use std::path::PathBuf;
 
 /// Persiste el log del coordinador a disco en formato JSONL y
 /// lleva un conjunto en memoria de `operacion_id` procesados para idempotencia.
+///
+/// El archivo generado es `log_coordinador_{nodo_id}.jsonl`. Cada línea
+/// es una `EntradaLog` serializada como JSON.
 #[allow(dead_code)]
 pub struct Persistencia {
     nodo_id: u32,
@@ -14,6 +17,17 @@ pub struct Persistencia {
 }
 
 impl Persistencia {
+    /// Crea o abre el archivo de log para un nodo coordinador.
+    ///
+    /// Si el archivo ya existe, carga los `operacion_id` existentes en
+    /// memoria para mantener la idempotencia.
+    ///
+    /// # Arguments
+    /// - `nodo_id`: identificador del nodo (define el nombre del archivo).
+    ///
+    /// # Returns
+    /// - `Ok(Persistencia)` si se pudo abrir/crear el archivo.
+    /// - `Err(std::io::Error)` si falla la operación de archivo.
     pub fn new(nodo_id: u32) -> std::io::Result<Self> {
         let ruta_log = PathBuf::from(format!("log_coordinador_{}.jsonl", nodo_id));
         let mut procesados = HashSet::new();
@@ -34,10 +48,19 @@ impl Persistencia {
         })
     }
 
+    /// Verifica si un `operacion_id` ya fue procesado (idempotencia).
     pub fn esta_procesado(&self, operacion_id: &str) -> bool {
         self.procesados.contains(operacion_id)
     }
 
+    /// Registra una entrada en el archivo de log si no fue procesada antes.
+    ///
+    /// # Arguments
+    /// - `entrada`: entrada del log a persistir.
+    ///
+    /// # Returns
+    /// - `Ok(())` si se pudo escribir o ya existía.
+    /// - `Err(std::io::Error)` si falla la escritura o serialización.
     pub fn registrar_entrada(&mut self, entrada: &EntradaLog) -> std::io::Result<()> {
         if self.procesados.contains(&entrada.operacion_id) {
             return Ok(());
@@ -52,6 +75,10 @@ impl Persistencia {
         Ok(())
     }
 
+    /// Lee todas las entradas del archivo de log.
+    ///
+    /// # Returns
+    /// - `Vec<EntradaLog>`: entradas deserializadas del archivo.
     pub fn leer_todas(&self) -> Vec<EntradaLog> {
         let mut entradas = Vec::new();
         if let Ok(archivo) = fs::File::open(&self.ruta_log) {

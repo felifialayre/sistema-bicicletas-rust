@@ -1,8 +1,10 @@
 use std::fmt;
 
+/// Errores específicos del módulo `NodoCoordinador`.
 #[derive(Debug)]
 #[allow(dead_code)]
 pub enum NodoCoordinadorError {
+    /// Error al parsear un argumento de configuración.
     ParseError(String),
 }
 
