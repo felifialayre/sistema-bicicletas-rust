@@ -1,4 +1,4 @@
-use actix::{Actor, Addr, AsyncContext, Context, Handler, Message, Recipient};
+use actix::{Actor, ActorContext, Addr, AsyncContext, Context, Handler, Message, Recipient};
 use common::ActorType;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -43,6 +43,13 @@ pub struct EnviarMensaje {
 #[rtype(result = "()")]
 struct LineaEntrante(String);
 
+/// Aviso interno de que la conexión se perdió (peer cerró o error de IO).
+/// Lo emiten las tareas de lectura/escritura hacia el propio actor, que es
+/// quien tiene su `Addr` y puede armar el `ErrorConexion` para el dueño.
+#[derive(Message)]
+#[rtype(result = "()")]
+struct ConexionPerdida(String);
+
 /// Actor TCP bidireccional que envuelve **una** conexión con un peer.
 ///
 /// Traduce entre el mundo de actix  y la red (bytes).
@@ -50,39 +57,50 @@ struct LineaEntrante(String);
 pub struct CommunicationHandler {
     tx: mpsc::UnboundedSender<String>,
     destino: Recipient<MensajeRecibido>,
+    notificar_error: Recipient<ErrorConexion>,
+    /// evita avisar dos veces si fallan lectura y escritura casi a la vez.
+    caida_notificada: bool,
 }
 
 impl CommunicationHandler {
-    /// Crea el actor a partir de un `TcpStream` ya conectado y arranca el loop
-    /// de lectura. Devuelve la `Addr` para poder mandarle `EnviarMensaje`.
-    pub fn nuevo(stream: TcpStream, destino: Recipient<MensajeRecibido>) -> Addr<Self> {
+    /// Crea el actor a partir de un `TcpStream` ya conectado y arranca los loops
+    /// de lectura y escritura. Devuelve la `Addr` para poder mandarle `EnviarMensaje`.
+    ///
+    /// `destino` recibe los `MensajeRecibido` entrantes; `notificar_error` recibe un
+    /// `ErrorConexion` si la conexión se cae.
+    pub fn nuevo(
+        stream: TcpStream,
+        destino: Recipient<MensajeRecibido>,
+        notificar_error: Recipient<ErrorConexion>,
+    ) -> Addr<Self> {
         let (read_half, write_half) = stream.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
-        // tarea escritora, dueña del write half
-        actix::spawn(async move {
-            let mut w = write_half;
-            while let Some(linea) = rx.recv().await {
-                if w.write_all(linea.as_bytes()).await.is_err() {
-                    // `ErrorConexion` al dueño, peer ceeró / error de escritura.
-                    // hay q notificar
-                    break;
-                }
-            }
-        });
-
-        CommunicationHandler::create(|ctx| {
+        Self::create(|ctx| {
             let self_addr = ctx.address();
-            // loop de lectura
+
+            // tarea escritora, dueña del write half
+            let addr_escritura = self_addr.clone();
             actix::spawn(async move {
-                let mut lineas = BufReader::new(read_half).lines();
-                // Sale ante Ok(None) (peer cerró) o Err(_) (error de IO).
-                while let Ok(Some(linea)) = lineas.next_line().await {
-                    self_addr.do_send(LineaEntrante(linea));
+                let mut w = write_half;
+                while let Some(linea) = rx.recv().await {
+                    if w.write_all(linea.as_bytes()).await.is_err() {
+                        addr_escritura.do_send(ConexionPerdida("error de escritura en el socket".into()));
+                        break;
+                    }
                 }
             });
 
-            CommunicationHandler { tx, destino }
+            // loop de lectura
+            actix::spawn(async move {
+                let mut lineas = BufReader::new(read_half).lines();
+                while let Ok(Some(linea)) = lineas.next_line().await {
+                    self_addr.do_send(LineaEntrante(linea));
+                }
+                self_addr.do_send(ConexionPerdida("el peer cerró la conexión".into()));
+            });
+
+            Self { tx, destino, notificar_error, caida_notificada: false }
         })
     }
 }
@@ -105,6 +123,24 @@ impl Handler<LineaEntrante> for CommunicationHandler {
             tipo_mensaje: tipo.to_string(),
             contenido: contenido.to_string(),
         });
+    }
+}
+
+impl Handler<ConexionPerdida> for CommunicationHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: ConexionPerdida, ctx: &mut Self::Context) {
+        // Lectura y escritura pueden caerse casi a la vez; avisamos una sola vez.
+        if self.caida_notificada {
+            return;
+        }
+        self.caida_notificada = true;
+
+        self.notificar_error.do_send(ErrorConexion {
+            handler: ctx.address(),
+            error: msg.0,
+        });
+        ctx.stop();
     }
 }
 
@@ -144,6 +180,29 @@ mod tests {
         }
     }
 
+    impl Handler<ErrorConexion> for Sonda {
+        type Result = ();
+        fn handle(&mut self, _msg: ErrorConexion, _ctx: &mut Self::Context) {}
+    }
+
+    /// Sonda que captura el motivo del `ErrorConexion` por un `oneshot`.
+    struct SondaError {
+        tx: Option<oneshot::Sender<String>>,
+    }
+
+    impl Actor for SondaError {
+        type Context = Context<Self>;
+    }
+
+    impl Handler<ErrorConexion> for SondaError {
+        type Result = ();
+        fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
+            if let Some(tx) = self.tx.take() {
+                let _ = tx.send(msg.error);
+            }
+        }
+    }
+
     /// Abre conexión TCP local y devuelve sus dos puntas (cliente, servidor).
     async fn par_de_streams() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -161,8 +220,16 @@ mod tests {
         let sonda = Sonda { tx: Some(tx) }.start();
 
         // El handler servidor reenvía lo que llega a la sonda. El cliente solo escribe.
-        let _handler_servidor = CommunicationHandler::nuevo(stream_servidor, sonda.clone().recipient());
-        let handler_cliente = CommunicationHandler::nuevo(stream_cliente, sonda.recipient());
+        let _handler_servidor = CommunicationHandler::nuevo(
+            stream_servidor,
+            sonda.clone().recipient(),
+            sonda.clone().recipient(),
+        );
+        let handler_cliente = CommunicationHandler::nuevo(
+            stream_cliente,
+            sonda.clone().recipient(),
+            sonda.recipient(),
+        );
 
         handler_cliente.do_send(EnviarMensaje {
             tipo: "saludo".into(),
@@ -187,8 +254,16 @@ mod tests {
         let (tx, rx) = oneshot::channel();
         let sonda = Sonda { tx: Some(tx) }.start();
 
-        let _handler_servidor = CommunicationHandler::nuevo(stream_servidor, sonda.clone().recipient());
-        let handler_cliente = CommunicationHandler::nuevo(stream_cliente, sonda.recipient());
+        let _handler_servidor = CommunicationHandler::nuevo(
+            stream_servidor,
+            sonda.clone().recipient(),
+            sonda.clone().recipient(),
+        );
+        let handler_cliente = CommunicationHandler::nuevo(
+            stream_cliente,
+            sonda.clone().recipient(),
+            sonda.recipient(),
+        );
 
         let json = r#"{"id_nodo":3,"addr":"127.0.0.1:9000"}"#;
         handler_cliente.do_send(EnviarMensaje {
@@ -204,5 +279,35 @@ mod tests {
 
         assert_eq!(tipo, "Eleccion");
         assert_eq!(contenido, json);
+    }
+
+    /// Si el peer cierra la conexión, el dueño recibe un `ErrorConexion`.
+    /// (camino EOF en el loop de lectura — la señal de caída que usa el Bully).
+    #[actix_rt::test]
+    async fn avisa_error_al_caer_la_conexion() {
+        let (stream_cliente, stream_servidor) = par_de_streams().await;
+
+        // El destino de `MensajeRecibido` no importa acá; lo que probamos es `notificar_error`.
+        let (tx_msg, _rx_msg) = oneshot::channel();
+        let sonda_msg = Sonda { tx: Some(tx_msg) }.start();
+
+        let (tx_err, rx_err) = oneshot::channel();
+        let sonda_err = SondaError { tx: Some(tx_err) }.start();
+
+        let _handler_servidor = CommunicationHandler::nuevo(
+            stream_servidor,
+            sonda_msg.recipient(),
+            sonda_err.recipient(),
+        );
+
+        // El cliente cierra: el `drop` provoca EOF en el lado servidor.
+        drop(stream_cliente);
+
+        let motivo = tokio::time::timeout(Duration::from_secs(2), rx_err)
+            .await
+            .expect("timeout esperando el ErrorConexion")
+            .expect("la sonda no recibió el error");
+
+        assert_eq!(motivo, "el peer cerró la conexión");
     }
 }
