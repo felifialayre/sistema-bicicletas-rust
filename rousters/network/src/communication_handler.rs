@@ -1,5 +1,8 @@
-use actix::{Actor, Addr, Context, Message};
+use actix::{Actor, Addr, AsyncContext, Context, Handler, Message, Recipient};
 use common::ActorType;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 
 /// Generic message received over TCP.
 #[derive(Message)]
@@ -36,15 +39,170 @@ pub struct EnviarMensaje {
     pub destino: String,
 }
 
-/// Bidirectional TCP actor that wraps a single connection.
-pub struct CommunicationHandler;
+#[derive(Message)]
+#[rtype(result = "()")]
+struct LineaEntrante(String);
 
-impl Default for CommunicationHandler {
-    fn default() -> Self {
-        Self
+/// Actor TCP bidireccional que envuelve **una** conexión con un peer.
+///
+/// Traduce entre el mundo de actix  y la red (bytes).
+/// Solo mueve `String` con el framing `tipo\tcontenido\n`.
+pub struct CommunicationHandler {
+    tx: mpsc::UnboundedSender<String>,
+    destino: Recipient<MensajeRecibido>,
+}
+
+impl CommunicationHandler {
+    /// Crea el actor a partir de un `TcpStream` ya conectado y arranca el loop
+    /// de lectura. Devuelve la `Addr` para poder mandarle `EnviarMensaje`.
+    pub fn nuevo(stream: TcpStream, destino: Recipient<MensajeRecibido>) -> Addr<Self> {
+        let (read_half, write_half) = stream.into_split();
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+
+        // tarea escritora, dueña del write half
+        actix::spawn(async move {
+            let mut w = write_half;
+            while let Some(linea) = rx.recv().await {
+                if w.write_all(linea.as_bytes()).await.is_err() {
+                    // `ErrorConexion` al dueño, peer ceeró / error de escritura.
+                    // hay q notificar
+                    break;
+                }
+            }
+        });
+
+        CommunicationHandler::create(|ctx| {
+            let self_addr = ctx.address();
+            // loop de lectura
+            actix::spawn(async move {
+                let mut lineas = BufReader::new(read_half).lines();
+                // Sale ante Ok(None) (peer cerró) o Err(_) (error de IO).
+                while let Ok(Some(linea)) = lineas.next_line().await {
+                    self_addr.do_send(LineaEntrante(linea));
+                }
+            });
+
+            CommunicationHandler { tx, destino }
+        })
     }
 }
 
 impl Actor for CommunicationHandler {
     type Context = Context<Self>;
+}
+
+impl Handler<LineaEntrante> for CommunicationHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: LineaEntrante, ctx: &mut Self::Context) {
+        let Some((tipo, contenido)) = msg.0.split_once('\t') else {
+            log::warn!("línea mal formada (sin '\t'): {:?}", msg.0);
+            return;
+        };
+
+        self.destino.do_send(MensajeRecibido{
+            handler : ctx.address(),
+            tipo_mensaje: tipo.to_string(),
+            contenido: contenido.to_string(),
+        });
+    }
+}
+
+impl Handler<EnviarMensaje> for CommunicationHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: EnviarMensaje, _ctx: &mut Self::Context) {
+        let _ = self.tx.send(format!("{}\t{}\n", msg.tipo, msg.contenido));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix::Actor;
+    use std::time::Duration;
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::oneshot;
+
+    /// Actor de prueba: al recibir un `MensajeRecibido`, avisa `(tipo, contenido)`
+    /// por un canal `oneshot` para que el test pueda esperarlo y compararlo.
+    struct Sonda {
+        tx: Option<oneshot::Sender<(String, String)>>,
+    }
+
+    impl Actor for Sonda {
+        type Context = Context<Self>;
+    }
+
+    impl Handler<MensajeRecibido> for Sonda {
+        type Result = ();
+
+        fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
+            if let Some(tx) = self.tx.take() {
+                let _ = tx.send((msg.tipo_mensaje, msg.contenido));
+            }
+        }
+    }
+
+    /// Abre conexión TCP local y devuelve sus dos puntas (cliente, servidor).
+    async fn par_de_streams() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (cliente, servidor) = tokio::join!(TcpStream::connect(addr), listener.accept());
+        (cliente.unwrap(), servidor.unwrap().0)
+    }
+
+    /// Lo que el cliente escribe debe llegar al destino del handler servidor.
+    #[actix_rt::test]
+    async fn cruza_un_mensaje_por_tcp() {
+        let (stream_cliente, stream_servidor) = par_de_streams().await;
+
+        let (tx, rx) = oneshot::channel();
+        let sonda = Sonda { tx: Some(tx) }.start();
+
+        // El handler servidor reenvía lo que llega a la sonda. El cliente solo escribe.
+        let _handler_servidor = CommunicationHandler::nuevo(stream_servidor, sonda.clone().recipient());
+        let handler_cliente = CommunicationHandler::nuevo(stream_cliente, sonda.recipient());
+
+        handler_cliente.do_send(EnviarMensaje {
+            tipo: "saludo".into(),
+            contenido: "hola".into(),
+            destino: String::new(),
+        });
+
+        let recibido = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .expect("timeout esperando el mensaje")
+            .expect("la sonda no recibió nada");
+
+        assert_eq!(recibido, ("saludo".to_string(), "hola".to_string()));
+    }
+
+    /// El `contenido` (que puede ser JSON) debe llegar entero, sin que el framing
+    /// por '\t' lo parta de más.
+    #[actix_rt::test]
+    async fn preserva_contenido_json() {
+        let (stream_cliente, stream_servidor) = par_de_streams().await;
+
+        let (tx, rx) = oneshot::channel();
+        let sonda = Sonda { tx: Some(tx) }.start();
+
+        let _handler_servidor = CommunicationHandler::nuevo(stream_servidor, sonda.clone().recipient());
+        let handler_cliente = CommunicationHandler::nuevo(stream_cliente, sonda.recipient());
+
+        let json = r#"{"id_nodo":3,"addr":"127.0.0.1:9000"}"#;
+        handler_cliente.do_send(EnviarMensaje {
+            tipo: "Eleccion".into(),
+            contenido: json.into(),
+            destino: String::new(),
+        });
+
+        let (tipo, contenido) = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .expect("timeout esperando el mensaje")
+            .expect("la sonda no recibió nada");
+
+        assert_eq!(tipo, "Eleccion");
+        assert_eq!(contenido, json);
+    }
 }
