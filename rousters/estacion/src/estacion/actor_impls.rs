@@ -1,16 +1,24 @@
-use actix::{Actor, Context, Handler, MessageResult, Running};
+use actix::{Actor, Context, Handler, MessageResult, Running, AsyncContext};
 use common::{
     ConfirmarDevolucion, ConsultarEstado, NuevaEstacionVecina, ResultadoOperacionLog,
     SlotLiberado, SlotListo, SolicitarAlquiler, SolicitarDevolucion, VecinasExistentes,
 };
 use network::{ActorConnected, ErrorConexion, MensajeRecibido};
+use std::time::Duration;
 
 use super::EstacionActor;
+
+const INTERVALO_VERIFICACION_ROBOS: Duration = Duration::from_secs(600);
+
 
 impl Actor for EstacionActor {
     type Context = Context<Self>;
 
-    fn started(&mut self, _ctx: &mut Self::Context) {}
+    fn started(&mut self, _ctx: &mut Self::Context) {
+        _ctx.run_interval(INTERVALO_VERIFICACION_ROBOS, |actor, _ctx| {
+            actor.verificar_robos();
+        });
+    }
 
     fn stopping(&mut self, _ctx: &mut Self::Context) -> Running {
         Running::Stop
