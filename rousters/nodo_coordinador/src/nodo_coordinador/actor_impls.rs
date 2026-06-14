@@ -1,11 +1,32 @@
-use actix::{Actor, Context, Handler, MessageResult, ResponseFuture, Running};
+use actix::{Actor, AsyncContext, Context, Handler, Message, MessageResult, ResponseFuture, Running};
 use common::*;
 use log::info;
 use network::{ActorConnected, ErrorConexion, MensajeRecibido};
+use serde::{Deserialize, Serialize};
 
 use super::{IniciarEleccion, NotificarFalloNodo, NodoCoordinador};
 use crate::gestor_log::{ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoOtorgar};
 use crate::gestor_registro::ActualizarEstado;
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct IniciarRecuperacion;
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct AplicarMerge;
+
+#[derive(Deserialize)]
+pub struct PayloadLogCompleto {
+    pub nodo_id: u32,
+    pub entradas: Vec<common::EntradaLog>,
+}
+
+#[derive(Serialize)]
+pub struct RespuestaLog<'a> {
+    pub nodo_id: u32,
+    pub entradas: &'a Vec<common::EntradaLog>,
+}
 
 impl Actor for NodoCoordinador {
     type Context = Context<Self>;
@@ -22,7 +43,52 @@ impl Actor for NodoCoordinador {
 impl Handler<MensajeRecibido> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: MensajeRecibido, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
+        match msg.tipo_mensaje.as_str() {
+            "LogCompleto" => {
+                match serde_json::from_str::<PayloadLogCompleto>(&msg.contenido) {
+                    Ok(payload) => {
+                        self.handle_log_completo_de_vecino(payload.nodo_id, payload.entradas);
+                    }
+                    Err(e) => {
+                        log::warn!("Nodo {}: no pude parsear LogCompleto: {}", self.id, e);
+                    }
+                }
+            }
+
+            "PedirLogCompleto" => {
+                let gestor_log = match &self.gestor_log {
+                    Some(addr) => addr.clone(),
+                    None => return,
+                };
+                let handler = msg.handler.clone();
+                let nodo_id = self.id;
+                
+                actix::spawn(async move {
+                    let entradas = gestor_log
+                        .send(crate::gestor_log::ObtenerLogCompleto)
+                        .await
+                        .unwrap_or_default();
+
+                    let contenido = serde_json::to_string(&RespuestaLog {
+                        nodo_id,
+                        entradas: &entradas,
+                    })
+                    .unwrap_or_default();
+
+                    handler.do_send(network::EnviarMensaje {
+                        tipo: "LogCompleto".to_string(),
+                        contenido,
+                        destino: String::new(),
+                    });
+                });
+            }
+
+            otro => {
+                log::warn!("Nodo {}: mensaje desconocido '{}'", self.id, otro);
+            }
+        }
+    }
 }
 
 impl Handler<ActorConnected> for NodoCoordinador {
@@ -44,8 +110,8 @@ impl Handler<ErrorConexion> for NodoCoordinador {
 impl Handler<IniciarEleccion> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: IniciarEleccion, _ctx: &mut Self::Context) {
-        self.iniciar_eleccion();
+    fn handle(&mut self, _msg: IniciarEleccion, ctx: &mut Self::Context) {
+        self.iniciar_eleccion(ctx);
     }
 }
 
@@ -55,11 +121,32 @@ impl Handler<NotificarFalloNodo> for NodoCoordinador {
     fn handle(&mut self, _msg: NotificarFalloNodo, _ctx: &mut Self::Context) {}
 }
 
+impl Handler<IniciarRecuperacion> for NodoCoordinador {
+    type Result = ();
+
+    fn handle(&mut self, _msg: IniciarRecuperacion, ctx: &mut Self::Context) {
+        self.recuperar_estado_global(ctx);
+
+        ctx.notify_later(AplicarMerge, std::time::Duration::from_secs(5));
+    }
+}
+
+impl Handler<AplicarMerge> for NodoCoordinador {
+    type Result = ();
+
+    fn handle(&mut self, _msg: AplicarMerge, _ctx: &mut Self::Context) {
+        if self.vecinos_pendientes_log.is_empty() && self.logs_recibidos_vecinos.is_empty() {
+            return;
+        }
+        self.aplicar_merge_logs();
+    }
+}
+
 impl Handler<Eleccion> for NodoCoordinador {
     type Result = ();
 
     fn handle(&mut self, msg: Eleccion, _ctx: &mut Self::Context) {
-        self.handle_eleccion(msg.id_nodo);
+        self.handle_eleccion(msg.id_nodo, _ctx);
     }
 }
 

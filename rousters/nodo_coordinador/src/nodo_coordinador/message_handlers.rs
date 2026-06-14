@@ -3,14 +3,14 @@ use common::*;
 use log::info;
 
 impl NodoCoordinador {
-    pub(crate) fn handle_eleccion(&mut self, id_nodo: u32) {
+    pub(crate) fn handle_eleccion(&mut self, id_nodo: u32, ctx: &mut actix::Context<Self>) {
         info!(
             "Nodo {}: recibo Elección de nodo {}",
             self.id, id_nodo
         );
         if id_nodo < self.id {
             info!("Nodo {}: nodo {} tiene menor ID, inicio mi propia elección", self.id, id_nodo);
-            self.iniciar_eleccion();
+            self.iniciar_eleccion(ctx);
         }
     }
 
