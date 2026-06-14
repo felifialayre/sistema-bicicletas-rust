@@ -148,7 +148,7 @@ impl Actor for AppUsuario {
                         io::stdout().flush().ok();
                         let mut sel = String::new();
                         if io::stdin().read_line(&mut sel).is_err() { break; }
-                        let idx: usize = sel.trim().parse().unwrap_or(1).saturating_sub(1);
+                        let idx: usize = sel.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
                         if let Some(est) = estaciones.get(idx) {
                             let addr_tcp = est.addr_tcp.clone();
                             print!("Ingrese slot_id (0-19): ");
@@ -160,7 +160,7 @@ impl Actor for AppUsuario {
                                 usuario_id: user_id,
                                 slot_id,
                             }).unwrap_or_default();
-                            match conectar(&addr_tcp, addr.clone().recipient(), addr.recipient()).await {
+                            match conectar(&addr_tcp, addr.clone().recipient(), addr.clone().recipient()).await {
                                 Ok(handler) => {
                                     handler.do_send(EnviarMensaje {
                                         tipo: "SolicitarAlquiler".to_string(),
@@ -188,7 +188,7 @@ impl Actor for AppUsuario {
                             io::stdout().flush().ok();
                             let mut sel = String::new();
                             if io::stdin().read_line(&mut sel).is_err() { break; }
-                            let idx: usize = sel.trim().parse().unwrap_or(1).saturating_sub(1);
+                            let idx: usize = sel.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
                             match estaciones.get(idx) {
                                 Some(e) => e.addr_tcp.clone(),
                                 None => { println!("Opción inválida."); continue; }
@@ -212,7 +212,7 @@ impl Actor for AppUsuario {
                             bici_id,
                             slot_id,
                         }).unwrap_or_default();
-                        match conectar(&addr_tcp, addr.clone().recipient(), addr.recipient()).await {
+                        match conectar(&addr_tcp, addr.clone().recipient(), addr.clone().recipient()).await {
                             Ok(handler) => {
                                 handler.do_send(EnviarMensaje {
                                     tipo: "SolicitarDevolucion".to_string(),
@@ -249,7 +249,21 @@ impl Actor for AppUsuario {
     }
 }
 
+// ── Mensajes internos ──────────────────────────────────────
+
+#[derive(Message)]
+#[rtype(result = "()")]
+struct ConsultarEstaciones;
+
 // ── Handlers ───────────────────────────────────────────────
+
+impl Handler<ConsultarEstaciones> for AppUsuario {
+    type Result = ();
+
+    fn handle(&mut self, _msg: ConsultarEstaciones, _ctx: &mut Self::Context) {
+        self.consultar_estaciones();
+    }
+}
 
 impl Handler<SetCoordenadas> for AppUsuario {
     type Result = ();
@@ -257,6 +271,14 @@ impl Handler<SetCoordenadas> for AppUsuario {
     fn handle(&mut self, msg: SetCoordenadas, _ctx: &mut Self::Context) {
         self.coordenadas = msg.0;
         info!("AppUsuario {}: coordenadas actualizadas a {:?}", self.usuario_id, self.coordenadas);
+    }
+}
+
+impl Handler<GetCoordenadas> for AppUsuario {
+    type Result = MessageResult<GetCoordenadas>;
+
+    fn handle(&mut self, _msg: GetCoordenadas, _ctx: &mut Self::Context) -> Self::Result {
+        MessageResult(self.coordenadas.clone())
     }
 }
 
