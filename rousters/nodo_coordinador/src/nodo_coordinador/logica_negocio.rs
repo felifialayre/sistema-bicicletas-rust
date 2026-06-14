@@ -1,45 +1,254 @@
-use common::RolNodo;
-use log::info;
+use actix::{AsyncContext, Context};
+use common::{Coordinador, Eleccion, EntradaLog, OkBully, RolNodo};
+use log::{info, warn};
+use network::{CommunicationHandler, EnviarMensaje};
+use std::time::Duration;
 
 use super::NodoCoordinador;
 use crate::gestor_lider::IniciarHeartbeats;
+use crate::gestor_log::{ImportarEntradas, ObtenerLogCompleto};
+use crate::merge_logs::merge_logs;
+
+const TIMEOUT_RECOLECCION_LOGS: Duration = Duration::from_secs(5);
+const TIMEOUT_ELECCION: Duration = Duration::from_secs(3);
 
 impl NodoCoordinador {
-    /// Inicia una elección Bully.
-    ///
-    /// Si no hay nodos vecinos con ID mayor, se autoproclama líder
-    /// inmediatamente.
-    pub(crate) fn iniciar_eleccion(&mut self) {
+    pub(crate) fn iniciar_eleccion(&mut self, ctx: &mut Context<Self>) {
         info!("Nodo {}: iniciando elección", self.id);
         self.en_eleccion = true;
+        self.esperando_oks.clear();
 
-        let hay_mayores = self.nodos_vecinos.keys().any(|id| *id > self.id);
-        if !hay_mayores {
-            self.convertirse_en_lider();
+        // Enviar Eleccion a todos los vecinos con ID mayor
+        let mayores: Vec<(u32, &actix::Addr<CommunicationHandler>)> = self.nodos_vecinos
+            .iter()
+            .filter(|(id, _)| **id > self.id)
+            .map(|(id, h)| (*id, h))
+            .collect();
+
+        if mayores.is_empty() {
+            info!("Nodo {}: sin vecinos con ID mayor, soy el nuevo líder", self.id);
+            self.convertirse_en_lider(ctx);
+            return;
         }
+
+        let payload = serde_json::to_string(&Eleccion { id_nodo: self.id }).unwrap_or_default();
+        for (nodo_id, handler) in &mayores {
+            info!("Nodo {}: enviando Elección a nodo {}", self.id, nodo_id);
+            handler.do_send(EnviarMensaje {
+                tipo: "Eleccion".to_string(),
+                contenido: payload.clone(),
+                destino: String::new(),
+            });
+            self.esperando_oks.insert(*nodo_id);
+        }
+
+        // Timeout de elección: si no recibimos Ok en T segundos, somos líder
+        let addr = ctx.address();
+        ctx.run_later(TIMEOUT_ELECCION, move |act, _ctx| {
+            if act.en_eleccion && !act.esperando_oks.is_empty() {
+                info!("Nodo {}: timeout de elección, {} nodos no respondieron. Me proclamo líder.",
+                    act.id, act.esperando_oks.len());
+                act.esperando_oks.clear();
+                act.convertirse_en_lider(_ctx);
+            }
+        });
     }
 
-    /// Se autoproclama líder del clúster.
-    ///
-    /// Actualiza el rol a `Lider` y notifica al `GestorLider` para que
-    /// inicie los heartbeats.
-    pub(crate) fn convertirse_en_lider(&mut self) {
+    pub(crate) fn manejar_eleccion_recibida(
+        &mut self,
+        id_nodo_remitente: u32,
+        ctx: &mut Context<Self>,
+    ) {
+        info!("Nodo {}: recibo Elección de nodo {}", self.id, id_nodo_remitente);
+
+        if id_nodo_remitente < self.id {
+            // Responder Ok al remitente
+            self.enviar_a_vecino(id_nodo_remitente, "Ok", "{}");
+            // Iniciar nuestra propia elección
+            self.iniciar_eleccion(ctx);
+        }
+        // Si el remitente tiene ID mayor, no hacemos nada (él ganará)
+    }
+
+    pub(crate) fn manejar_ok_recibido(&mut self, id_nodo: u32) {
+        info!("Nodo {}: recibo Ok de nodo {} en elección", self.id, id_nodo);
+        self.esperando_oks.remove(&id_nodo);
+        self.en_eleccion = false;
+        // Otro nodo mayor responderá o ganará, detenemos la elección propia
+    }
+
+    pub(crate) fn convertirse_en_lider(&mut self, ctx: &mut Context<Self>) {
         info!("Nodo {}: me convierto en líder", self.id);
         self.rol = RolNodo::Lider;
         self.id_lider = Some(self.id);
         self.addr_lider = Some(self.bind_addr.clone());
         self.en_eleccion = false;
+        self.esperando_oks.clear();
+
+        // Broadcast Coordinador a todos los vecinos
+        let payload = serde_json::to_string(&Coordinador {
+            id_lider: self.id,
+            addr_tcp: self.bind_addr.clone(),
+        }).unwrap_or_default();
+
+        for (nodo_id, handler) in &self.nodos_vecinos {
+            info!("Nodo {}: anunciando Coordinador a nodo {}", self.id, nodo_id);
+            handler.do_send(EnviarMensaje {
+                tipo: "Coordinador".to_string(),
+                contenido: payload.clone(),
+                destino: String::new(),
+            });
+        }
 
         if let Some(ref addr) = self.gestor_lider {
             addr.do_send(IniciarHeartbeats);
         }
+
+        self.recuperar_estado_global(ctx);
     }
 
-    /// Recupera el estado global tras convertirse en líder (pendiente).
-    ///
-    /// Debería enviar `PedirLogCompleto` a los demás nodos y hacer merge.
-    #[allow(dead_code)]
-    pub(crate) fn recuperar_estado_global(&mut self) {
-        info!("Nodo {}: recuperando estado global (pendiente de implementación TCP)", self.id);
+    pub(crate) fn manejar_coordinador_recibido(&mut self, id_lider: u32, addr_tcp: String) {
+        info!("Nodo {}: nuevo coordinador es nodo {} en {}", self.id, id_lider, addr_tcp);
+        self.id_lider = Some(id_lider);
+        self.addr_lider = Some(addr_tcp.clone());
+        self.rol = if id_lider == self.id {
+            RolNodo::Lider
+        } else {
+            RolNodo::Normal
+        };
+        self.en_eleccion = false;
+        self.esperando_oks.clear();
+    }
+
+    fn enviar_a_vecino(&self, nodo_id: u32, tipo: &str, contenido: &str) {
+        if let Some(handler) = self.nodos_vecinos.get(&nodo_id) {
+            handler.do_send(EnviarMensaje {
+                tipo: tipo.to_string(),
+                contenido: contenido.to_string(),
+                destino: String::new(),
+            });
+        }
+    }
+
+    pub(crate) fn recuperar_estado_global(&mut self, ctx: &mut Context<Self>) {
+        let gestor_log = match &self.gestor_log {
+            Some(addr) => addr.clone(),
+            None => {
+                warn!("Nodo {}: GestorLog no disponible, recuperación abortada", self.id);
+                return;
+            }
+        };
+
+        self.logs_recibidos_vecinos.clear();
+        self.vecinos_pendientes_log = self.nodos_vecinos.keys().cloned().collect();
+
+        info!(
+            "Nodo {}: iniciando recuperación, esperando logs de {} vecinos",
+            self.id,
+            self.vecinos_pendientes_log.len()
+        );
+
+        for (nodo_id, handler) in &self.nodos_vecinos {
+            info!("Nodo {}: pidiendo log al vecino {}", self.id, nodo_id);
+            handler.do_send(EnviarMensaje {
+                tipo: "PedirLogCompleto".to_string(),
+                contenido: "{}".to_string(),
+                destino: String::new(),
+            });
+        }
+
+        if self.vecinos_pendientes_log.is_empty() {
+            info!("Nodo {}: sin vecinos, mergeando solo log propio", self.id);
+            let gestor_log_clone = gestor_log.clone();
+            actix::spawn(async move {
+                let log_propio = gestor_log_clone
+                    .send(ObtenerLogCompleto)
+                    .await
+                    .unwrap_or_default();
+                let mergeado = merge_logs(vec![log_propio]);
+                gestor_log_clone.do_send(ImportarEntradas { entradas: mergeado });
+                info!("Recuperación completada (nodo único)");
+            });
+            return;
+        }
+
+        ctx.run_later(TIMEOUT_RECOLECCION_LOGS, |act, _ctx| {
+            if !act.vecinos_pendientes_log.is_empty() {
+                info!("Nodo {}: timeout de recolección expirado, forzando merge con lo que hay", act.id);
+                act.aplicar_merge_logs();
+            }
+        });
+
+        info!(
+            "Nodo {}: esperando {}s para recolectar logs de vecinos",
+            self.id,
+            TIMEOUT_RECOLECCION_LOGS.as_secs()
+        );
+    }
+
+    pub(crate) fn handle_log_completo_de_vecino(
+        &mut self,
+        nodo_id: u32,
+        entradas: Vec<EntradaLog>,
+    ) {
+        if !self.vecinos_pendientes_log.contains(&nodo_id) {
+            warn!(
+                "Nodo {}: LogCompleto de nodo {} inesperado o duplicado, ignorando",
+                self.id, nodo_id
+            );
+            return;
+        }
+
+        info!(
+            "Nodo {}: recibidas {} entradas del nodo {}",
+            self.id,
+            entradas.len(),
+            nodo_id
+        );
+
+        self.logs_recibidos_vecinos.insert(nodo_id, entradas);
+        self.vecinos_pendientes_log.remove(&nodo_id);
+
+        if self.vecinos_pendientes_log.is_empty() {
+            info!("Nodo {}: todos los logs recibidos, aplicando merge", self.id);
+            self.aplicar_merge_logs();
+        }
+    }
+
+    pub(crate) fn aplicar_merge_logs(&mut self) {
+        let gestor_log = match &self.gestor_log {
+            Some(addr) => addr.clone(),
+            None => {
+                warn!("Nodo {}: GestorLog no disponible al aplicar merge", self.id);
+                return;
+            }
+        };
+
+        let logs_vecinos: Vec<Vec<EntradaLog>> = self.logs_recibidos_vecinos.values().cloned().collect();
+
+        if !self.vecinos_pendientes_log.is_empty() {
+            warn!(
+                "Nodo {}: aplicando merge con timeout — faltan logs de {:?}",
+                self.id, self.vecinos_pendientes_log
+            );
+        }
+
+        self.logs_recibidos_vecinos.clear();
+        self.vecinos_pendientes_log.clear();
+
+        actix::spawn(async move {
+            let log_propio = gestor_log
+                .send(ObtenerLogCompleto)
+                .await
+                .unwrap_or_default();
+
+            let mut todos = vec![log_propio];
+            todos.extend(logs_vecinos);
+
+            let mergeado = merge_logs(todos);
+            let n = mergeado.len();
+            gestor_log.do_send(ImportarEntradas { entradas: mergeado });
+            info!("Recuperación completada: {} entradas mergeadas", n);
+        });
     }
 }

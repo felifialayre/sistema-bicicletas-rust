@@ -1,27 +1,339 @@
-use actix::{Actor, Context, Handler, MessageResult, ResponseFuture, Running};
+use actix::{Actor, AsyncContext, Context, Handler, Message, MessageResult, ResponseFuture, Running};
 use common::*;
 use log::info;
-use network::{ActorConnected, ErrorConexion, MensajeRecibido};
+use network::{conectar, Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRecibido};
+use serde::{Deserialize, Serialize};
 
 use super::{IniciarEleccion, NotificarFalloNodo, NodoCoordinador};
 use crate::gestor_log::{ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoOtorgar};
 use crate::gestor_registro::ActualizarEstado;
 
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct IniciarRecuperacion;
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct AplicarMerge;
+
+#[derive(Deserialize)]
+pub struct PayloadLogCompleto {
+    pub nodo_id: u32,
+    pub entradas: Vec<common::EntradaLog>,
+}
+
+#[derive(Serialize)]
+pub struct RespuestaLog<'a> {
+    pub nodo_id: u32,
+    pub entradas: &'a Vec<common::EntradaLog>,
+}
+
 impl Actor for NodoCoordinador {
     type Context = Context<Self>;
 
-    fn started(&mut self, _ctx: &mut Self::Context) {}
+    fn started(&mut self, ctx: &mut Self::Context) {
+        info!("Nodo {}: iniciando acceptor y conexiones a vecinos", self.id);
+
+        // 1. Iniciar acceptor TCP
+        let bind_addr = self.bind_addr.clone();
+        let invocador = ctx.address().recipient();
+        let notificar_error = ctx.address().recipient();
+        Acceptor::new(bind_addr.clone(), invocador, notificar_error).start();
+        info!("Nodo {}: acceptor TCP iniciado en {}", self.id, bind_addr);
+
+        // 2. Conectar a vecinos
+        let addr_nodo = ctx.address();
+        let vecinos = self.vecinos.clone();
+        for (vecino_id, vecino_addr) in vecinos {
+            let addr_clone = addr_nodo.clone();
+            actix::spawn(async move {
+                info!("Nodo: conectando a vecino {} en {}", vecino_id, vecino_addr);
+                match conectar(&vecino_addr, addr_clone.clone().recipient(), addr_clone.recipient()).await {
+                    Ok(handler) => {
+                        // Enviar identificación
+                        let json = serde_json::to_string(&InfoNodo {
+                            id: 0, // placeholder
+                            addr_tcp: String::new(),
+                        }).unwrap_or_default();
+                        handler.do_send(EnviarMensaje {
+                            tipo: "Identificacion".to_string(),
+                            contenido: json,
+                            destino: String::new(),
+                        });
+                        info!("Nodo: conectado a vecino {} en {}", vecino_id, vecino_addr);
+                    }
+                    Err(e) => {
+                        log::warn!("Nodo: no se pudo conectar a vecino {} en {}: {}", vecino_id, vecino_addr, e);
+                    }
+                }
+            });
+        }
+    }
 
     fn stopping(&mut self, _ctx: &mut Self::Context) -> Running {
         Running::Stop
     }
 }
 
-/// Despacha un mensaje recibido por TCP (pendiente de implementación).
+/// Despacha un mensaje recibido por TCP.
 impl Handler<MensajeRecibido> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: MensajeRecibido, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: MensajeRecibido, ctx: &mut Self::Context) {
+        let handler = msg.handler.clone();
+        match msg.tipo_mensaje.as_str() {
+            "QuienEsLider" => {
+                let lider = self.handle_quien_es_lider();
+                let json = serde_json::to_string(&lider).unwrap_or_default();
+                handler.do_send(EnviarMensaje {
+                    tipo: "InfoLider".to_string(),
+                    contenido: json,
+                    destino: String::new(),
+                });
+            }
+            "RegistrarEstacion" => {
+                if let Ok(reg) = serde_json::from_str::<RegistrarEstacion>(&msg.contenido) {
+                    if let Some(ref addr) = self.gestor_registro {
+                        addr.do_send(crate::gestor_registro::RegistrarEstacion {
+                            estacion_id: reg.estacion_id,
+                            coordenadas: reg.coordenadas.clone(),
+                            addr_tcp: reg.addr_tcp.clone(),
+                        });
+                        info!("Nodo {}: registrada estación {}", self.id, reg.estacion_id);
+                    }
+                    // Enviar VecinasExistentes a la nueva estación
+                    let gestor_reg = self.gestor_registro.clone();
+                    let handler_clone2 = handler.clone();
+                    let coords = reg.coordenadas.clone();
+                    actix::spawn(async move {
+                        if let Some(ref addr) = gestor_reg {
+                            if let Ok(resp) = addr.send(ConsultarDisponibilidadCercana {
+                                usuario_id: 0,
+                                coordenadas: coords,
+                                radio_km: 10.0,
+                            }).await {
+                                let json = serde_json::to_string(&VecinasExistentes {
+                                    vecinas: resp.estaciones.iter().map(|e| InfoEstacion {
+                                        id: e.estacion_id,
+                                        coordenadas: e.coordenadas.clone(),
+                                        addr_tcp: e.addr_tcp.clone(),
+                                    }).collect(),
+                                }).unwrap_or_default();
+                                handler_clone2.do_send(EnviarMensaje {
+                                    tipo: "VecinasExistentes".to_string(),
+                                    contenido: json,
+                                    destino: String::new(),
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+            "NotificarEstadoEstacion" => {
+                if let Ok(est) = serde_json::from_str::<NotificarEstadoEstacion>(&msg.contenido) {
+                    if let Some(ref addr) = self.gestor_registro {
+                        addr.do_send(ActualizarEstado {
+                            estacion_id: est.estacion_id,
+                            slots_libres: est.slots_libres,
+                            slots_ocupados: est.slots_ocupados,
+                            timestamp: est.timestamp,
+                        });
+                    }
+                }
+            }
+            "PedirLockLog" => {
+                if let Ok(lock) = serde_json::from_str::<PedirLockLog>(&msg.contenido) {
+                    if self.rol != RolNodo::Lider {
+                        let json = serde_json::to_string(&RespuestaLockLog {
+                            operacion_id: lock.operacion_id,
+                            otorgado: false,
+                            estado_actual: std::collections::HashMap::new(),
+                        }).unwrap_or_default();
+                        handler.do_send(EnviarMensaje {
+                            tipo: "RespuestaLockLog".to_string(),
+                            contenido: json,
+                            destino: String::new(),
+                        });
+                        return;
+                    }
+                    let gestor_log = self.gestor_log.clone();
+                    let handler_clone = handler.clone();
+                    actix::spawn(async move {
+                        match gestor_log {
+                            Some(addr) => {
+                                match addr.send(OtorgarLock {
+                                    estacion_id: lock.estacion_id,
+                                    operacion_id: lock.operacion_id.clone(),
+                                }).await {
+                                    Ok(ResultadoOtorgar::Otorgado(estado)) => {
+                                        let json = serde_json::to_string(&RespuestaLockLog {
+                                            operacion_id: lock.operacion_id,
+                                            otorgado: true,
+                                            estado_actual: estado,
+                                        }).unwrap_or_default();
+                                        handler_clone.do_send(EnviarMensaje {
+                                            tipo: "RespuestaLockLog".to_string(),
+                                            contenido: json,
+                                            destino: String::new(),
+                                        });
+                                    }
+                                    _ => {
+                                        let json = serde_json::to_string(&RespuestaLockLog {
+                                            operacion_id: lock.operacion_id,
+                                            otorgado: false,
+                                            estado_actual: std::collections::HashMap::new(),
+                                        }).unwrap_or_default();
+                                        handler_clone.do_send(EnviarMensaje {
+                                            tipo: "RespuestaLockLog".to_string(),
+                                            contenido: json,
+                                            destino: String::new(),
+                                        });
+                                    }
+                                }
+                            }
+                            None => {
+                                let json = serde_json::to_string(&RespuestaLockLog {
+                                    operacion_id: lock.operacion_id,
+                                    otorgado: false,
+                                    estado_actual: std::collections::HashMap::new(),
+                                }).unwrap_or_default();
+                                handler_clone.do_send(EnviarMensaje {
+                                    tipo: "RespuestaLockLog".to_string(),
+                                    contenido: json,
+                                    destino: String::new(),
+                                });
+                            }
+                        }
+                    });
+                }
+            }
+            "LiberarLockLog" => {
+                if let Ok(lib) = serde_json::from_str::<LiberarLockLog>(&msg.contenido) {
+                    if self.rol != RolNodo::Lider {
+                        return;
+                    }
+                    let gestor_log = self.gestor_log.clone();
+                    let handler_clone = handler.clone();
+                    actix::spawn(async move {
+                        if let Some(addr) = gestor_log {
+                            match addr.send(ProcesarLiberacion {
+                                estacion_id: lib.estacion_id,
+                                operacion_id: lib.operacion_id.clone(),
+                                estado_actualizado: lib.estado_actualizado,
+                                nueva_entrada: lib.nueva_entrada,
+                            }).await {
+                                Ok(_) => {
+                                    let json = serde_json::to_string(&LockLiberado {
+                                        operacion_id: lib.operacion_id.clone(),
+                                        exito: true,
+                                    }).unwrap_or_default();
+                                    handler_clone.do_send(EnviarMensaje {
+                                        tipo: "LockLiberado".to_string(),
+                                        contenido: json,
+                                        destino: String::new(),
+                                    });
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                    });
+                }
+            }
+            "ConsultarDisponibilidadCercana" => {
+                if let Ok(consulta) = serde_json::from_str::<ConsultarDisponibilidadCercana>(&msg.contenido) {
+                    if self.rol != RolNodo::Lider {
+                        let json = serde_json::to_string(&RespuestaDisponibilidadCercana {
+                            estaciones: Vec::new(),
+                        }).unwrap_or_default();
+                        handler.do_send(EnviarMensaje {
+                            tipo: "RespuestaDisponibilidadCercana".to_string(),
+                            contenido: json,
+                            destino: String::new(),
+                        });
+                        return;
+                    }
+                    let gestor = self.gestor_consultas_app.clone();
+                    let handler_clone = handler.clone();
+                    actix::spawn(async move {
+                        match gestor {
+                            Some(addr) => {
+                                let res = addr.send(consulta).await.unwrap_or_else(|_| {
+                                    RespuestaDisponibilidadCercana { estaciones: Vec::new() }
+                                });
+                                let json = serde_json::to_string(&res).unwrap_or_default();
+                                handler_clone.do_send(EnviarMensaje {
+                                    tipo: "RespuestaDisponibilidadCercana".to_string(),
+                                    contenido: json,
+                                    destino: String::new(),
+                                });
+                            }
+                            None => {}
+                        }
+                    });
+                }
+            }
+            "LogCompleto" => {
+                match serde_json::from_str::<PayloadLogCompleto>(&msg.contenido) {
+                    Ok(payload) => {
+                        self.handle_log_completo_de_vecino(payload.nodo_id, payload.entradas);
+                    }
+                    Err(e) => {
+                        log::warn!("Nodo {}: no pude parsear LogCompleto: {}", self.id, e);
+                    }
+                }
+            }
+            "PedirLogCompleto" => {
+                let gestor_log = match &self.gestor_log {
+                    Some(addr) => addr.clone(),
+                    None => return,
+                };
+
+                actix::spawn(async move {
+                    let entradas = gestor_log
+                        .send(ObtenerLogCompleto)
+                        .await
+                        .unwrap_or_default();
+
+                    let contenido = serde_json::to_string(&RespuestaLog {
+                        nodo_id: 0,
+                        entradas: &entradas,
+                    })
+                    .unwrap_or_default();
+
+                    handler.do_send(EnviarMensaje {
+                        tipo: "LogCompleto".to_string(),
+                        contenido,
+                        destino: String::new(),
+                    });
+                });
+            }
+            "Identificacion" => {
+                if let Ok(info) = serde_json::from_str::<InfoNodo>(&msg.contenido) {
+                    self.agregar_vecino(info.id, handler.clone());
+                }
+            }
+            "Eleccion" => {
+                if let Ok(elec) = serde_json::from_str::<Eleccion>(&msg.contenido) {
+                    self.manejar_eleccion_recibida(elec.id_nodo, ctx);
+                }
+            }
+            "Ok" => {
+                if let Some((&id, _)) = self.nodos_vecinos.iter().find(|(_, h)| **h == handler) {
+                    self.manejar_ok_recibido(id);
+                } else {
+                    log::warn!("Nodo {}: Ok de vecino desconocido", self.id);
+                }
+            }
+            "Coordinador" => {
+                if let Ok(coord) = serde_json::from_str::<Coordinador>(&msg.contenido) {
+                    self.manejar_coordinador_recibido(coord.id_lider, coord.addr_tcp);
+                }
+            }
+            otro => {
+                log::warn!("Nodo {}: mensaje TCP desconocido '{}'", self.id, otro);
+            }
+        }
+    }
 }
 
 /// Registra un vecino cuando se establece una conexión TCP con él.
@@ -45,8 +357,8 @@ impl Handler<ErrorConexion> for NodoCoordinador {
 impl Handler<IniciarEleccion> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: IniciarEleccion, _ctx: &mut Self::Context) {
-        self.iniciar_eleccion();
+    fn handle(&mut self, _msg: IniciarEleccion, ctx: &mut Self::Context) {
+        self.iniciar_eleccion(ctx);
     }
 }
 
@@ -57,12 +369,32 @@ impl Handler<NotificarFalloNodo> for NodoCoordinador {
     fn handle(&mut self, _msg: NotificarFalloNodo, _ctx: &mut Self::Context) {}
 }
 
-/// Procesa un mensaje `Eleccion` del algoritmo Bully.
+impl Handler<IniciarRecuperacion> for NodoCoordinador {
+    type Result = ();
+
+    fn handle(&mut self, _msg: IniciarRecuperacion, ctx: &mut Self::Context) {
+        self.recuperar_estado_global(ctx);
+
+        ctx.notify_later(AplicarMerge, std::time::Duration::from_secs(5));
+    }
+}
+
+impl Handler<AplicarMerge> for NodoCoordinador {
+    type Result = ();
+
+    fn handle(&mut self, _msg: AplicarMerge, _ctx: &mut Self::Context) {
+        if self.vecinos_pendientes_log.is_empty() && self.logs_recibidos_vecinos.is_empty() {
+            return;
+        }
+        self.aplicar_merge_logs();
+    }
+}
+
 impl Handler<Eleccion> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, msg: Eleccion, _ctx: &mut Self::Context) {
-        self.handle_eleccion(msg.id_nodo);
+    fn handle(&mut self, msg: Eleccion, ctx: &mut Self::Context) {
+        self.manejar_eleccion_recibida(msg.id_nodo, ctx);
     }
 }
 
@@ -96,9 +428,8 @@ impl Handler<QuienEsLider> for NodoCoordinador {
         MessageResult(self.handle_quien_es_lider())
     }
 }
+
 /// Procesa un pedido de lock del log (solo si es líder).
-///
-/// Delega al `GestorLog` el otorgamiento o encolado de la solicitud.
 impl Handler<PedirLockLog> for NodoCoordinador {
     type Result = ResponseFuture<RespuestaLockLog>;
 
@@ -153,8 +484,6 @@ impl Handler<PedirLockLog> for NodoCoordinador {
 }
 
 /// Procesa la liberación del lock (solo si es líder).
-///
-/// Delega al `GestorLog` la actualización del estado y la persistencia.
 impl Handler<LiberarLockLog> for NodoCoordinador {
     type Result = ResponseFuture<LockLiberado>;
 

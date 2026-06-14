@@ -12,6 +12,7 @@ mod gestor_log;
 mod gestor_registro;
 mod nodo_coordinador;
 mod persistencia;
+mod merge_logs;
 
 use actix::Actor;
 use common::parse_arg;

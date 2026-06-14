@@ -1,5 +1,7 @@
-use common::{timestamp_secs, EstadoSlot, RespuestaOperacion};
+use common::{timestamp_secs, EntradaLog, EstadoBici, EstadoBicicleta, EstadoSlot, InfoPrestamo, RespuestaOperacion, TipoEvento};
+use std::collections::HashMap;
 use log::{error, info, warn};
+use rand::Rng;
 
 use crate::error::EstacionError;
 use super::EstacionActor;
@@ -40,15 +42,25 @@ impl EstacionActor {
             EstadoSlot::Ocupado(bici_id) => {
                 let bici_id = *bici_id;
                 self.estado_slots[idx] = EstadoSlot::Libre;
+                let now = timestamp_secs();
+                let transaccion_id = format!("{}-{}-{}", usuario_id, bici_id, now);
+                let monto_preautorizado = rand::thread_rng().gen_range(1.0..50.0);
+                self.bicicletas_prestadas.insert(bici_id, InfoPrestamo {
+                    usuario_id,
+                    timestamp_inicio: now,
+                    estacion_origen_id: self.id,
+                    monto_preautorizado,
+                    transaccion_id: transaccion_id.clone(),
+                });
                 info!(
-                    "Estación {}: bici {} alquilada por usuario {}",
-                    self.id, bici_id, usuario_id
+                    "Estación {}: bici {} alquilada por usuario {} (tx: {})",
+                    self.id, bici_id, usuario_id, transaccion_id
                 );
                 RespuestaOperacion {
                     exito: true,
                     mensaje: "Alquiler exitoso".to_string(),
                     bici_id: Some(bici_id),
-                    transaccion_id: Some(format!("{}-{}-{}", usuario_id, bici_id, timestamp_secs())),
+                    transaccion_id: Some(transaccion_id),
                     monto: None,
                 }
             }
@@ -109,23 +121,71 @@ impl EstacionActor {
 
     /// Verifica si hay bicicletas prestadas por más de 8 horas (posible robo).
     #[allow(dead_code)]
-    pub(crate) fn verificar_robos(&self) {
+    pub(crate) fn verificar_robos(&mut self) {
         let ahora = timestamp_secs();
         if ahora == 0 {
-            error!("{}", EstacionError::SystemTime(
-                "No se pudo obtener timestamp para verificación de robos".into()
-            ));
+            error!(
+                "{}",
+                EstacionError::SystemTime(
+                    "No se pudo obtener timestamp para verificación de robos".into()
+                )
+            );
             return;
         }
-        let ocho_horas = 8 * 3600;
-
-        for (bici_id, prestamo) in &self.bicicletas_prestadas {
-            if ahora - prestamo.timestamp_inicio > ocho_horas {
+ 
+        const OCHO_HORAS: u64 = 8u64 * 3600;
+ 
+        let robos: Vec<(u32, InfoPrestamo)> = self
+            .bicicletas_prestadas
+            .iter()
+            .filter(|(_, prestamo)| ahora.saturating_sub(prestamo.timestamp_inicio) > OCHO_HORAS)
+            .map(|(bici_id, prestamo)| (*bici_id, prestamo.clone()))
+            .collect();
+ 
+        for (bici_id, prestamo) in robos {
+            warn!(
+                "Estación {}: posible robo detectado para bici {} (usuario {}, hace {} min)",
+                self.id,
+                bici_id,
+                prestamo.usuario_id,
+                ahora.saturating_sub(prestamo.timestamp_inicio) / 60,
+            );
+ 
+            let mut estado_actualizado = HashMap::new();
+            estado_actualizado.insert(
+                bici_id,
+                EstadoBici {
+                    bici_id,
+                    estado: EstadoBicicleta::PosibleRobo,
+                    ultima_estacion_conocida: self.id,
+                    usuario_actual: Some(prestamo.usuario_id),
+                    timestamp_ultimo_evento: ahora,
+                },
+            );
+ 
+            let entrada = EntradaLog {
+                operacion_id: format!("robo-{}-{}", bici_id, prestamo.timestamp_inicio),
+                tipo: TipoEvento::RoboDetectado,
+                bici_id,
+                usuario_id: prestamo.usuario_id,
+                estacion_id: self.id,
+                timestamp: ahora,
+                monto: None,
+            };
+ 
+            if let Some(ref admin_red) = self.addr_admin_red {
+                admin_red.do_send(crate::administrador_red::RegistrarRobo {
+                    estado_actualizado,
+                    entrada,
+                });
+            } else {
                 warn!(
-                    "Estación {}: posible robo detectado para bici {}",
+                    "Estación {}: AdministradorRed no disponible, robo de bici {} no registrado en log",
                     self.id, bici_id
                 );
             }
+ 
+            self.bicicletas_prestadas.remove(&bici_id);
         }
     }
 }

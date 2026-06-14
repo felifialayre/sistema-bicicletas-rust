@@ -1,103 +1,373 @@
-use actix::{Actor, Context, Handler};
+use actix::{Actor, Addr, AsyncContext, Context, Handler, Message, MessageResult};
 use common::{
-    timestamp_secs, Coordenadas, InfoLider, PrestamoActivo, RespuestaDisponibilidadCercana,
-    RespuestaOperacion,
+    timestamp_secs, Coordenadas, InfoLider, InfoEstacionDisponibilidad,
+    PrestamoActivo, RespuestaDisponibilidadCercana, RespuestaOperacion,
+    ConsultarDisponibilidadCercana, SolicitarAlquiler, SolicitarDevolucion,
 };
-use log::warn;
+use log::info;
+use network::{conectar, CommunicationHandler, EnviarMensaje, ErrorConexion, MensajeRecibido};
+use std::io::{self, Write};
 
-use crate::error::AppUsuarioError;
+struct SetHandlerLider(Addr<CommunicationHandler>);
 
-/// Actor que simula la aplicación móvil de un usuario.
-///
-/// Se conecta al clúster coordinador para consultar estaciones cercanas
-/// y alquilar o devolver bicicletas. Mantiene el estado del préstamo
-/// activo si corresponde.
-#[allow(dead_code)]
+impl actix::Message for SetHandlerLider {
+    type Result = ();
+}
+
+#[derive(Message)]
+#[rtype(result = "Vec<InfoEstacionDisponibilidad>")]
+struct GetEstaciones;
+
+#[derive(Message)]
+#[rtype(result = "Option<(u32, String)>")]
+struct GetPrestamoInfo;
+
+#[derive(Message)]
+#[rtype(result = "Coordenadas")]
+struct GetCoordenadas;
+
+#[derive(Message)]
+#[rtype(result = "()")]
+struct SetCoordenadas(Coordenadas);
+
 pub struct AppUsuario {
-    /// Identificador único del usuario.
     pub(crate) usuario_id: u32,
-    /// Coordenadas geográficas del usuario.
     pub(crate) coordenadas: Coordenadas,
-    /// Lista de direcciones TCP del clúster coordinador.
     pub(crate) nodos_coordinador: Vec<String>,
-    /// Dirección TCP del líder actual (descubierta dinámicamente).
     pub(crate) addr_lider_actual: Option<String>,
-    /// Préstamo activo (si el usuario tiene una bicicleta alquilada).
     pub(crate) prestamo_activo: Option<PrestamoActivo>,
+    estaciones_disponibles: Vec<InfoEstacionDisponibilidad>,
+    handler_lider: Option<Addr<CommunicationHandler>>,
 }
 
 impl AppUsuario {
-    /// Crea un nuevo `AppUsuario`.
-    ///
-    /// # Arguments
-    /// - `usuario_id`: identificador único del usuario.
-    /// - `nodos_coordinador`: direcciones TCP del clúster coordinador.
     pub fn new(usuario_id: u32, nodos_coordinador: Vec<String>) -> Self {
         Self {
             usuario_id,
             coordenadas: Coordenadas {
-                latitud: 0.0,
-                longitud: 0.0,
+                latitud: -34.6037,
+                longitud: -58.3816,
             },
             nodos_coordinador,
             addr_lider_actual: None,
             prestamo_activo: None,
+            estaciones_disponibles: Vec::new(),
+            handler_lider: None,
+        }
+    }
+
+    fn consultar_estaciones(&self) {
+        if let Some(ref handler) = self.handler_lider {
+            let json = serde_json::to_string(&ConsultarDisponibilidadCercana {
+                usuario_id: self.usuario_id,
+                coordenadas: self.coordenadas.clone(),
+                radio_km: 10.0,
+            }).unwrap_or_default();
+            handler.do_send(EnviarMensaje {
+                tipo: "ConsultarDisponibilidadCercana".to_string(),
+                contenido: json,
+                destino: String::new(),
+            });
+            println!("Consultando estaciones cercanas...");
+        } else {
+            println!("No hay conexión con el líder (esperando InfoLider).");
         }
     }
 }
 
 impl Actor for AppUsuario {
     type Context = Context<Self>;
-}
 
-/// Almacena la información del líder cuando el coordinador responde `InfoLider`.
-impl Handler<InfoLider> for AppUsuario {
-    type Result = ();
+    fn started(&mut self, ctx: &mut Self::Context) {
+        info!("AppUsuario {}: iniciando, coordenadas {:?}", self.usuario_id, self.coordenadas);
 
-    fn handle(&mut self, msg: InfoLider, _ctx: &mut Self::Context) {
-        self.addr_lider_actual = Some(msg.addr_tcp_lider);
-    }
-}
-
-/// Procesa la respuesta del coordinador con estaciones cercanas disponibles.
-///
-/// Pendiente: almacenar las estaciones para mostrarlas al usuario.
-impl Handler<RespuestaDisponibilidadCercana> for AppUsuario {
-    type Result = ();
-
-    fn handle(&mut self, _msg: RespuestaDisponibilidadCercana, _ctx: &mut Self::Context) {
-        // Guardar estaciones disponibles para mostrar al usuario
-    }
-}
-
-/// Procesa el resultado de un alquiler o devolución.
-///
-/// Si es exitoso y contiene `bici_id`, registra el préstamo activo.
-/// Si no, limpia el préstamo activo.
-impl Handler<RespuestaOperacion> for AppUsuario {
-    type Result = ();
-
-    fn handle(&mut self, msg: RespuestaOperacion, _ctx: &mut Self::Context) {
-        if msg.exito {
-            if let Some(bici_id) = msg.bici_id {
-                self.prestamo_activo = Some(PrestamoActivo {
-                    bici_id,
-                    estacion_origen_id: 0,
-                    addr_tcp_origen: String::new(),
-                    timestamp_inicio: timestamp_secs(),
-                    transaccion_id: msg.transaccion_id.unwrap_or_default(),
-                });
-            } else {
-                self.prestamo_activo = None;
-                warn!(
-                    "{}",
-                    AppUsuarioError::CampoAusente(
-                        "RespuestaOperacion exitosa sin bici_id".into()
-                    )
-                );
+        let addr_usuario = ctx.address();
+        let coord_addr = self.nodos_coordinador.first().cloned();
+        actix::spawn(async move {
+            if let Some(addr) = coord_addr {
+                info!("AppUsuario: conectando al coordinador {}", addr);
+                match network::conectar(&addr, addr_usuario.clone().recipient(), addr_usuario.recipient()).await {
+                    Ok(handler) => {
+                        handler.do_send(EnviarMensaje {
+                            tipo: "QuienEsLider".to_string(),
+                            contenido: "{}".to_string(),
+                            destino: String::new(),
+                        });
+                        info!("AppUsuario: QuienEsLider enviado a coordinador");
+                    }
+                    Err(e) => {
+                        log::error!("AppUsuario: no pudo conectar al coordinador: {}", e);
+                    }
+                }
             }
-        } else {
-            self.prestamo_activo = None;
+        });
+
+        let addr = ctx.address();
+        let user_id = self.usuario_id;
+        actix::spawn(async move {
+            loop {
+                println!("\n=== APP USUARIO {} ===", user_id);
+                println!("1. Consultar estaciones cercanas");
+                println!("2. Alquilar bicicleta");
+                println!("3. Devolver bicicleta");
+                println!("4. Actualizar coordenadas");
+                println!("5. Salir");
+                print!("Opción: ");
+                io::stdout().flush().ok();
+
+                let mut input = String::new();
+                if io::stdin().read_line(&mut input).is_err() {
+                    break;
+                }
+                let opcion = input.trim().to_string();
+
+                match opcion.as_str() {
+                    "1" => {
+                        let coords = addr.send(GetCoordenadas).await.unwrap_or(
+                            Coordenadas { latitud: -34.6037, longitud: -58.3816 }
+                        );
+                        let estaciones = addr.send(GetEstaciones).await.unwrap_or_default();
+                        println!("Coordenadas actuales: lat={}, lng={}", coords.latitud, coords.longitud);
+                        if estaciones.is_empty() {
+                            println!("(sin estaciones en caché, consultando líder...)");
+                        }
+                        addr.do_send(ConsultarEstaciones);
+                    }
+                    "2" => {
+                        let estaciones = addr.send(GetEstaciones).await.unwrap_or_default();
+                        if estaciones.is_empty() {
+                            println!("No hay estaciones disponibles. Use opción 1 primero.");
+                            continue;
+                        }
+                        println!("Estaciones disponibles:");
+                        for (i, est) in estaciones.iter().enumerate() {
+                            println!("{}. Estación #{} - {} libres - {}",
+                                i+1, est.estacion_id, est.slots_libres, est.addr_tcp);
+                        }
+                        print!("Seleccione estación (1-{}): ", estaciones.len());
+                        io::stdout().flush().ok();
+                        let mut sel = String::new();
+                        if io::stdin().read_line(&mut sel).is_err() { break; }
+                        let idx: usize = sel.trim().parse().unwrap_or(1).saturating_sub(1);
+                        if let Some(est) = estaciones.get(idx) {
+                            let addr_tcp = est.addr_tcp.clone();
+                            print!("Ingrese slot_id (0-19): ");
+                            io::stdout().flush().ok();
+                            let mut slot = String::new();
+                            if io::stdin().read_line(&mut slot).is_err() { break; }
+                            let slot_id: u32 = slot.trim().parse().unwrap_or(0);
+                            let json = serde_json::to_string(&SolicitarAlquiler {
+                                usuario_id: user_id,
+                                slot_id,
+                            }).unwrap_or_default();
+                            match conectar(&addr_tcp, addr.clone().recipient(), addr.recipient()).await {
+                                Ok(handler) => {
+                                    handler.do_send(EnviarMensaje {
+                                        tipo: "SolicitarAlquiler".to_string(),
+                                        contenido: json,
+                                        destino: String::new(),
+                                    });
+                                    info!("AppUsuario: SolicitarAlquiler enviado a {}", addr_tcp);
+                                }
+                                Err(e) => log::error!("AppUsuario: no pudo conectar a estación {}: {}", addr_tcp, e),
+                            }
+                        }
+                    }
+                    "3" => {
+                        let prestamo = addr.send(GetPrestamoInfo).await.unwrap_or(None);
+                        let estaciones = addr.send(GetEstaciones).await.unwrap_or_default();
+                        let addr_tcp = if let Some((_bici, ref s)) = prestamo {
+                            s.clone()
+                        } else if !estaciones.is_empty() {
+                            println!("Estaciones disponibles para devolver:");
+                            for (i, est) in estaciones.iter().enumerate() {
+                                println!("{}. Estación #{} - {} libres - {}",
+                                    i+1, est.estacion_id, est.slots_libres, est.addr_tcp);
+                            }
+                            print!("Seleccione estación (1-{}): ", estaciones.len());
+                            io::stdout().flush().ok();
+                            let mut sel = String::new();
+                            if io::stdin().read_line(&mut sel).is_err() { break; }
+                            let idx: usize = sel.trim().parse().unwrap_or(1).saturating_sub(1);
+                            match estaciones.get(idx) {
+                                Some(e) => e.addr_tcp.clone(),
+                                None => { println!("Opción inválida."); continue; }
+                            }
+                        } else {
+                            println!("No hay estaciones disponibles.");
+                            continue;
+                        };
+                        print!("Ingrese bici_id a devolver: ");
+                        io::stdout().flush().ok();
+                        let mut bici = String::new();
+                        if io::stdin().read_line(&mut bici).is_err() { break; }
+                        let bici_id: u32 = bici.trim().parse().unwrap_or(0);
+                        print!("Ingrese slot_id (0-19): ");
+                        io::stdout().flush().ok();
+                        let mut slot = String::new();
+                        if io::stdin().read_line(&mut slot).is_err() { break; }
+                        let slot_id: u32 = slot.trim().parse().unwrap_or(0);
+                        let json = serde_json::to_string(&SolicitarDevolucion {
+                            usuario_id: user_id,
+                            bici_id,
+                            slot_id,
+                        }).unwrap_or_default();
+                        match conectar(&addr_tcp, addr.clone().recipient(), addr.recipient()).await {
+                            Ok(handler) => {
+                                handler.do_send(EnviarMensaje {
+                                    tipo: "SolicitarDevolucion".to_string(),
+                                    contenido: json,
+                                    destino: String::new(),
+                                });
+                                info!("AppUsuario: SolicitarDevolucion enviado a {}", addr_tcp);
+                            }
+                            Err(e) => log::error!("AppUsuario: no pudo conectar a estación {}: {}", addr_tcp, e),
+                        }
+                    }
+                    "4" => {
+                        println!("Ingrese nueva latitud (ej: -34.6037): ");
+                        let mut lat = String::new();
+                        if io::stdin().read_line(&mut lat).is_err() { break; }
+                        let latitud: f64 = lat.trim().parse().unwrap_or(-34.6037);
+                        println!("Ingrese nueva longitud (ej: -58.3816): ");
+                        let mut lng = String::new();
+                        if io::stdin().read_line(&mut lng).is_err() { break; }
+                        let longitud: f64 = lng.trim().parse().unwrap_or(-58.3816);
+                        addr.do_send(SetCoordenadas(Coordenadas { latitud, longitud }));
+                        println!("Coordenadas actualizadas. Consulte estaciones (opción 1) para ver cambios.");
+                    }
+                    "5" => {
+                        println!("Saliendo...");
+                        break;
+                    }
+                    _ => {
+                        println!("Opción inválida");
+                    }
+                }
+            }
+        });
+    }
+}
+
+// ── Handlers ───────────────────────────────────────────────
+
+impl Handler<SetCoordenadas> for AppUsuario {
+    type Result = ();
+
+    fn handle(&mut self, msg: SetCoordenadas, _ctx: &mut Self::Context) {
+        self.coordenadas = msg.0;
+        info!("AppUsuario {}: coordenadas actualizadas a {:?}", self.usuario_id, self.coordenadas);
+    }
+}
+
+impl Handler<GetEstaciones> for AppUsuario {
+    type Result = MessageResult<GetEstaciones>;
+
+    fn handle(&mut self, _msg: GetEstaciones, _ctx: &mut Self::Context) -> Self::Result {
+        MessageResult(self.estaciones_disponibles.clone())
+    }
+}
+
+impl Handler<GetPrestamoInfo> for AppUsuario {
+    type Result = MessageResult<GetPrestamoInfo>;
+
+    fn handle(&mut self, _msg: GetPrestamoInfo, _ctx: &mut Self::Context) -> Self::Result {
+        MessageResult(self.prestamo_activo.as_ref().map(|p| (p.bici_id, String::new())))
+    }
+}
+
+impl Handler<MensajeRecibido> for AppUsuario {
+    type Result = ();
+
+    fn handle(&mut self, msg: MensajeRecibido, ctx: &mut Self::Context) {
+        match msg.tipo_mensaje.as_str() {
+            "InfoLider" => {
+                if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
+                    self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
+                    info!("AppUsuario {}: líder es nodo {} en {}",
+                        self.usuario_id, info.id_lider, info.addr_tcp_lider);
+                    let lider_addr = info.addr_tcp_lider.clone();
+                    let addr_user = ctx.address();
+                    let addr_user2 = addr_user.clone();
+                    let coords = self.coordenadas.clone();
+                    actix::spawn(async move {
+                        match network::conectar(&lider_addr, addr_user.clone().recipient(), addr_user.recipient()).await {
+                            Ok(h) => {
+                                let json = serde_json::to_string(&ConsultarDisponibilidadCercana {
+                                    usuario_id: 0,
+                                    coordenadas: coords,
+                                    radio_km: 10.0,
+                                }).unwrap_or_default();
+                                h.do_send(EnviarMensaje {
+                                    tipo: "ConsultarDisponibilidadCercana".to_string(),
+                                    contenido: json,
+                                    destino: String::new(),
+                                });
+                                addr_user2.do_send(SetHandlerLider(h));
+                                info!("AppUsuario: conectado al líder en {}", lider_addr);
+                            }
+                            Err(e) => log::error!("AppUsuario: error conectando al líder: {}", e),
+                        }
+                    });
+                }
+            }
+            "RespuestaDisponibilidadCercana" => {
+                if let Ok(resp) = serde_json::from_str::<RespuestaDisponibilidadCercana>(&msg.contenido) {
+                    self.estaciones_disponibles = resp.estaciones;
+                    println!("\n=== ESTACIONES CERCANAS ===");
+                    if self.estaciones_disponibles.is_empty() {
+                        println!("No hay estaciones disponibles cerca.");
+                    } else {
+                        for (i, est) in self.estaciones_disponibles.iter().enumerate() {
+                            println!("{}. Estación #{} - {} libres, {} ocupados - {}",
+                                i + 1, est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp);
+                        }
+                    }
+                    println!("============================\n");
+                }
+            }
+            "RespuestaOperacion" => {
+                if let Ok(resp) = serde_json::from_str::<RespuestaOperacion>(&msg.contenido) {
+                    if resp.exito {
+                        if let Some(bici_id) = resp.bici_id {
+                            self.prestamo_activo = Some(PrestamoActivo {
+                                bici_id,
+                                estacion_origen_id: 0,
+                                addr_tcp_origen: String::new(),
+                                timestamp_inicio: timestamp_secs(),
+                                transaccion_id: resp.transaccion_id.unwrap_or_default(),
+                            });
+                            println!("¡Alquiler exitoso! Bicicleta #{} alquilada.", bici_id);
+                        } else {
+                            self.prestamo_activo = None;
+                            println!("Devolución exitosa. ¡Gracias!");
+                        }
+                    } else {
+                        self.prestamo_activo = None;
+                        println!("Operación fallida: {}", resp.mensaje);
+                    }
+                }
+            }
+            otro => {
+                log::warn!("AppUsuario {}: mensaje TCP desconocido '{}'", self.usuario_id, otro);
+            }
         }
+    }
+}
+
+impl Handler<ErrorConexion> for AppUsuario {
+    type Result = ();
+
+    fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
+        log::warn!("AppUsuario {}: error de conexión: {}", self.usuario_id, msg.error);
+    }
+}
+
+impl Handler<SetHandlerLider> for AppUsuario {
+    type Result = ();
+
+    fn handle(&mut self, msg: SetHandlerLider, _ctx: &mut Self::Context) {
+        self.handler_lider = Some(msg.0);
+        info!("AppUsuario {}: handler del líder establecido", self.usuario_id);
     }
 }

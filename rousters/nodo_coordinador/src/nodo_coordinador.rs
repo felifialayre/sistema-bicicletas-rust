@@ -13,7 +13,7 @@ use actix::{Addr, Message};
 use common::RolNodo;
 use log::info;
 use network::CommunicationHandler;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::gestor_consultas_app::GestorConsultasApp;
 use crate::gestor_lider::GestorLider;
@@ -66,6 +66,11 @@ pub struct NodoCoordinador {
     pub(crate) gestor_lider: Option<Addr<GestorLider>>,
     /// Indica si el nodo está participando en una elección Bully.
     pub(crate) en_eleccion: bool,
+
+    pub(crate) logs_recibidos_vecinos: HashMap<u32, Vec<common::EntradaLog>>,
+    pub(crate) vecinos_pendientes_log: HashSet<u32>,
+    /// Vecinos a los que se envió Eleccion y se espera Ok (Bully).
+    pub(crate) esperando_oks: HashSet<u32>,
 }
 
 impl NodoCoordinador {
@@ -89,6 +94,9 @@ impl NodoCoordinador {
             gestor_consultas_app: None,
             gestor_lider: None,
             en_eleccion: false,
+            logs_recibidos_vecinos: HashMap::new(),
+            vecinos_pendientes_log: HashSet::new(),
+            esperando_oks: HashSet::new(),
         }
     }
 

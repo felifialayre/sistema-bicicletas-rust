@@ -1,64 +1,238 @@
-use actix::{Actor, Context, Handler, MessageResult, Running};
+use actix::{Actor, AsyncContext, Context, Handler, MessageResult, Running};
+use log::info;
 use common::{
-    ConfirmarDevolucion, ConsultarEstado, NuevaEstacionVecina, ResultadoOperacionLog,
-    SlotLiberado, SlotListo, SolicitarAlquiler, SolicitarDevolucion, VecinasExistentes,
+    ConfirmarDevolucion, ConsultarEstado, InfoLider, NuevaEstacionVecina,
+    ResultadoOperacionLog, SlotLiberado, SlotListo, SolicitarAlquiler, SolicitarDevolucion,
+    VecinasExistentes, NotificarEstadoEstacion, timestamp_secs,
 };
-use network::{ActorConnected, ErrorConexion, MensajeRecibido};
+use network::{conectar, Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRecibido};
+use std::time::Duration;
 
 use super::EstacionActor;
+use crate::administrador_red::{
+    AdministradorRed, ConectarCoordinador, SolicitarAlquilerCompleto, SolicitarDevolucionCompleto,
+};
+use crate::slot_actor::SlotActor;
+
+const INTERVALO_VERIFICACION_ROBOS: Duration = Duration::from_secs(600);
 
 impl Actor for EstacionActor {
     type Context = Context<Self>;
 
-    fn started(&mut self, _ctx: &mut Self::Context) {}
+    fn started(&mut self, ctx: &mut Self::Context) {
+        info!("Estación {}: iniciando slots, acceptor y red", self.id);
+
+        // 1. Crear SlotActors
+        for i in 0..self.estado_slots.len() {
+            let slot = SlotActor::new(i as u32, ctx.address()).start();
+            self.slots.push(slot);
+        }
+        info!("Estación {}: {} slots creados", self.id, self.slots.len());
+
+        // 2. Crear y arrancar AdministradorRed
+        let admin_red = AdministradorRed::new(ctx.address(), self.addr_procesador_pagos.clone()).start();
+        self.addr_admin_red = Some(admin_red);
+        info!("Estación {}: AdministradorRed iniciado", self.id);
+
+        // 3. Iniciar acceptor TCP para recibir conexiones entrantes
+        let bind_addr = self.bind_addr.clone();
+        let invocador = ctx.address().recipient();
+        let notificar_error = ctx.address().recipient();
+        Acceptor::new(bind_addr, invocador, notificar_error).start();
+        info!("Estación {}: acceptor TCP iniciado en {}", self.id, self.bind_addr);
+
+        // 4. Conectarse al primer coordinador para descubrir el líder
+        let coord_addr = self.coordinadores.first().cloned();
+        let addr_estacion = ctx.address();
+        if let Some(coord_addr) = coord_addr {
+            actix::spawn(async move {
+                info!("Estación: conectando al coordinador {}", coord_addr);
+                match conectar(&coord_addr, addr_estacion.clone().recipient(), addr_estacion.recipient()).await {
+                    Ok(handler) => {
+                        handler.do_send(EnviarMensaje {
+                            tipo: "QuienEsLider".to_string(),
+                            contenido: "{}".to_string(),
+                            destino: String::new(),
+                        });
+                        info!("Estación: QuienEsLider enviado a {}", coord_addr);
+                    }
+                    Err(e) => {
+                        log::error!("[Estacion] Error conectando al coordinador {}: {}", coord_addr, e);
+                    }
+                }
+            });
+        } else {
+            log::warn!("Estación {}: sin coordinadores configurados", self.id);
+        }
+
+        // 5. Intervalo de verificación de robos
+        ctx.run_interval(INTERVALO_VERIFICACION_ROBOS, |actor, _ctx| {
+            actor.verificar_robos();
+        });
+    }
 
     fn stopping(&mut self, _ctx: &mut Self::Context) -> Running {
+        info!("Estación {}: deteniéndose", self.id);
         Running::Stop
     }
 }
 
 // ── TCP dispatch ─────────────────────────────────────────────
 
-/// Despacha un mensaje recibido por TCP hacia el handler correspondiente.
 impl Handler<MensajeRecibido> for EstacionActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: MensajeRecibido, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
+        let handler = msg.handler.clone();
+        match msg.tipo_mensaje.as_str() {
+            "SolicitarAlquiler" => {
+                if let Ok(req) = serde_json::from_str::<SolicitarAlquiler>(&msg.contenido) {
+                    let res = self.procesar_alquiler(req.usuario_id, req.slot_id);
+                    if res.exito {
+                        if let Some(bici_id) = res.bici_id {
+                            // Iniciar flujo async (PreautorizarPago + NotificarEstado)
+                            if let Some(ref admin) = self.addr_admin_red {
+                                admin.do_send(SolicitarAlquilerCompleto {
+                                    usuario_id: req.usuario_id,
+                                    bici_id,
+                                    slot_id: req.slot_id,
+                                    transaccion_id: res.transaccion_id.clone().unwrap_or_default(),
+                                    monto_preautorizado: 0.0,
+                                });
+                            }
+                        }
+                    }
+                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    handler.do_send(EnviarMensaje {
+                        tipo: "RespuestaOperacion".to_string(),
+                        contenido: json,
+                        destino: String::new(),
+                    });
+                }
+            }
+            "SolicitarDevolucion" => {
+                if let Ok(req) = serde_json::from_str::<SolicitarDevolucion>(&msg.contenido) {
+                    let res = self.procesar_devolucion(req.usuario_id, req.bici_id, req.slot_id);
+                    if res.exito {
+                        if let Some(ref admin) = self.addr_admin_red {
+                            admin.do_send(SolicitarDevolucionCompleto {
+                                usuario_id: req.usuario_id,
+                                bici_id: req.bici_id,
+                                slot_id: req.slot_id,
+                                transaccion_id: String::new(),
+                            });
+                        }
+                    }
+                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    handler.do_send(EnviarMensaje {
+                        tipo: "RespuestaOperacion".to_string(),
+                        contenido: json,
+                        destino: String::new(),
+                    });
+                }
+            }
+            "ConfirmarDevolucion" => {
+                if let Ok(req) = serde_json::from_str::<ConfirmarDevolucion>(&msg.contenido) {
+                    self.handle_confirmar_devolucion(req.bici_id, req.estacion_destino_id, req.timestamp_devolucion, req.monto_final);
+                }
+            }
+            "InfoLider" => {
+                if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
+                    self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
+                    info!("Estación {}: líder actual es nodo {} en {}", self.id, info.id_lider, info.addr_tcp_lider);
+                    // Decirle a AdministradorRed que se conecte al líder
+                    if let Some(ref admin) = self.addr_admin_red {
+                        admin.do_send(ConectarCoordinador {
+                            addr_tcp: info.addr_tcp_lider.clone(),
+                        });
+                    }
+                    // Registrar estación con el líder
+                    let json = serde_json::to_string(&common::RegistrarEstacion {
+                        estacion_id: self.id,
+                        coordenadas: self.coordenadas.clone(),
+                        addr_tcp: self.bind_addr.clone(),
+                    }).unwrap_or_default();
+                    handler.do_send(EnviarMensaje {
+                        tipo: "RegistrarEstacion".to_string(),
+                        contenido: json,
+                        destino: String::new(),
+                    });
+                    // Notificar estado inicial
+                    let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count() as u32;
+                    let ocupados = self.estado_slots.len() as u32 - libres;
+                    let json2 = serde_json::to_string(&NotificarEstadoEstacion {
+                        estacion_id: self.id,
+                        slots_libres: libres,
+                        slots_ocupados: ocupados,
+                        timestamp: timestamp_secs(),
+                    }).unwrap_or_default();
+                    handler.do_send(EnviarMensaje {
+                        tipo: "NotificarEstadoEstacion".to_string(),
+                        contenido: json2,
+                        destino: String::new(),
+                    });
+                }
+            }
+            "NuevaEstacionVecina" => {
+                if let Ok(v) = serde_json::from_str::<NuevaEstacionVecina>(&msg.contenido) {
+                    info!("Estación {}: nueva vecina estación {} en {}", self.id, v.estacion_id, v.addr_tcp);
+                }
+            }
+            "VecinasExistentes" => {
+                if let Ok(v) = serde_json::from_str::<VecinasExistentes>(&msg.contenido) {
+                    info!("Estación {}: {} vecinas existentes", self.id, v.vecinas.len());
+                }
+            }
+            "ConsultarEstado" => {
+                if let Ok(req) = serde_json::from_str::<ConsultarEstado>(&msg.contenido) {
+                    self.handle_consultar_estado(req.consulta_id);
+                }
+            }
+            otro => {
+                log::warn!("Estación {}: mensaje TCP desconocido '{}'", self.id, otro);
+            }
+        }
+    }
 }
 
-/// Notifica que se estableció una conexión con otro actor remoto.
 impl Handler<ActorConnected> for EstacionActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: ActorConnected, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: ActorConnected, _ctx: &mut Self::Context) {
+        info!("Estación {}: conexión establecida con {:?} {}",
+            self.id, msg.actor_type, msg.actor_id);
+    }
 }
 
-/// Maneja un error de conexión TCP.
 impl Handler<ErrorConexion> for EstacionActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: ErrorConexion, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
+        log::warn!("Estación {}: error de conexión: {}", self.id, msg.error);
+    }
 }
 
 // ── Slots ───────────────────────────────────────────────────
 
-/// Notifica que un slot fue ocupado por una bicicleta detectada.
 impl Handler<SlotListo> for EstacionActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: SlotListo, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: SlotListo, _ctx: &mut Self::Context) {
+        info!("Estación {}: slot {} ocupado por bici {}",
+            self.id, msg.slot_id, msg.bici_id);
+    }
 }
 
-/// Notifica que un slot fue liberado exitosamente.
 impl Handler<SlotLiberado> for EstacionActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: SlotLiberado, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: SlotLiberado, _ctx: &mut Self::Context) {
+        info!("Estación {}: slot {} liberado", self.id, msg.slot_id);
+    }
 }
 
 // ── Mensajes de dominio ─────────────────────────────────────
 
-/// Procesa una solicitud de alquiler de un usuario.
 impl Handler<SolicitarAlquiler> for EstacionActor {
     type Result = MessageResult<SolicitarAlquiler>;
 
@@ -71,7 +245,6 @@ impl Handler<SolicitarAlquiler> for EstacionActor {
     }
 }
 
-/// Procesa una solicitud de devolución de un usuario.
 impl Handler<SolicitarDevolucion> for EstacionActor {
     type Result = MessageResult<SolicitarDevolucion>;
 
@@ -84,7 +257,6 @@ impl Handler<SolicitarDevolucion> for EstacionActor {
     }
 }
 
-/// Recibe confirmación de que una bici fue devuelta en otra estación.
 impl Handler<ConfirmarDevolucion> for EstacionActor {
     type Result = ();
 
@@ -98,7 +270,6 @@ impl Handler<ConfirmarDevolucion> for EstacionActor {
     }
 }
 
-/// Responde a una consulta de estado del líder.
 impl Handler<ConsultarEstado> for EstacionActor {
     type Result = ();
 
@@ -107,22 +278,24 @@ impl Handler<ConsultarEstado> for EstacionActor {
     }
 }
 
-/// Recibe notificación de una nueva estación vecina.
 impl Handler<NuevaEstacionVecina> for EstacionActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: NuevaEstacionVecina, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: NuevaEstacionVecina, _ctx: &mut Self::Context) {
+        info!("Estación {}: notificada de vecina estación {} en {}",
+            self.id, msg.estacion_id, msg.addr_tcp);
+    }
 }
 
-/// Recibe la lista de vecinas existentes al registrarse.
 impl Handler<VecinasExistentes> for EstacionActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: VecinasExistentes, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, msg: VecinasExistentes, _ctx: &mut Self::Context) {
+        info!("Estación {}: {} vecinas existentes al registrarse",
+            self.id, msg.vecinas.len());
+    }
 }
 
-/// Procesa el resultado de una operación sobre el log
-/// (informado por `AdministradorRed`).
 impl Handler<ResultadoOperacionLog> for EstacionActor {
     type Result = ();
 

@@ -33,6 +33,8 @@ pub struct EstacionActor {
     pub(crate) bicicletas_prestadas: HashMap<u32, InfoPrestamo>,
     /// Dirección del `AdministradorRed` (creado al conectar con el coordinador).
     pub(crate) addr_admin_red: Option<Addr<AdministradorRed>>,
+    /// Dirección TCP donde escucha esta estación.
+    pub(crate) bind_addr: String,
     /// Dirección TCP del `ProcesadorPagos`.
     pub(crate) addr_procesador_pagos: String,
     /// Lista de direcciones TCP del clúster coordinador.
@@ -53,7 +55,7 @@ impl EstacionActor {
     pub fn new(
         id: u32,
         cant_slots: u32,
-        _bind_addr: String,
+        bind_addr: String,
         coordinadores: Vec<String>,
         addr_banco: String,
     ) -> Self {
@@ -67,6 +69,7 @@ impl EstacionActor {
             estado_slots: vec![EstadoSlot::Libre; cant_slots as usize],
             bicicletas_prestadas: HashMap::new(),
             addr_admin_red: None,
+            bind_addr,
             addr_procesador_pagos: addr_banco,
             coordinadores,
             addr_lider_actual: None,

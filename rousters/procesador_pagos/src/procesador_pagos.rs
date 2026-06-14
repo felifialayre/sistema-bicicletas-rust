@@ -1,9 +1,10 @@
-use actix::{Actor, Context, Handler, MessageResult};
+use actix::{Actor, AsyncContext, Context, Handler, MessageResult};
 use common::{
     timestamp_secs, CancelarPago, CobrarPago, EstadoTransaccion, PreautorizarPago, RespuestaPago,
     Transaccion,
 };
-use log::error;
+use log::{error, info};
+use network::{Acceptor, EnviarMensaje, MensajeRecibido, ErrorConexion};
 use std::collections::HashMap;
 
 use crate::error::ProcesadorPagosError;
@@ -34,26 +35,14 @@ impl ProcesadorPagos {
             transacciones: HashMap::new(),
         }
     }
-}
 
-impl Actor for ProcesadorPagos {
-    type Context = Context<Self>;
-}
-
-/// Procesa una solicitud de pre-autorización de pago.
-///
-/// Crea una transacción en estado `Preautorizada`. Es idempotente:
-/// si el `transaccion_id` ya existe, responde éxito sin duplicar.
-impl Handler<PreautorizarPago> for ProcesadorPagos {
-    type Result = MessageResult<PreautorizarPago>;
-
-    fn handle(&mut self, msg: PreautorizarPago, _ctx: &mut Self::Context) -> MessageResult<PreautorizarPago> {
+    fn handle_preautorizar(&mut self, msg: PreautorizarPago) -> RespuestaPago {
         if self.transacciones.contains_key(&msg.transaccion_id.to_string()) {
-            return MessageResult(RespuestaPago {
+            return RespuestaPago {
                 transaccion_id: msg.transaccion_id.to_string(),
                 exito: true,
                 mensaje: "Transacción ya preautorizada".to_string(),
-            });
+            };
         }
         let ahora = timestamp_secs();
         if ahora == 0 {
@@ -75,24 +64,16 @@ impl Handler<PreautorizarPago> for ProcesadorPagos {
                 timestamp_cobro: None,
             },
         );
-        MessageResult(RespuestaPago {
+        RespuestaPago {
             transaccion_id: msg.transaccion_id.to_string(),
             exito: true,
             mensaje: "Preautorización exitosa".to_string(),
-        })
+        }
     }
-}
 
-/// Procesa una solicitud de cobro de pago.
-///
-/// Transiciona la transacción de `Preautorizada` a `Cobrada`.
-/// Rechaza transacciones `Cancelada`. Es idempotente para `Cobrada`.
-impl Handler<CobrarPago> for ProcesadorPagos {
-    type Result = MessageResult<CobrarPago>;
-
-    fn handle(&mut self, msg: CobrarPago, _ctx: &mut Self::Context) -> MessageResult<CobrarPago> {
+    fn handle_cobrar(&mut self, msg: CobrarPago) -> RespuestaPago {
         let tid = msg.transaccion_id.to_string();
-        let respuesta = match self.transacciones.get_mut(&tid) {
+        match self.transacciones.get_mut(&tid) {
             Some(tx) => match tx.estado {
                 EstadoTransaccion::Cobrada => RespuestaPago {
                     transaccion_id: tid,
@@ -126,21 +107,12 @@ impl Handler<CobrarPago> for ProcesadorPagos {
                 exito: false,
                 mensaje: "Transacción no encontrada".to_string(),
             },
-        };
-        MessageResult(respuesta)
+        }
     }
-}
 
-/// Procesa una solicitud de cancelación de pago.
-///
-/// Transiciona la transacción a `Cancelada`, simulando la liberación
-/// de los fondos retenidos.
-impl Handler<CancelarPago> for ProcesadorPagos {
-    type Result = MessageResult<CancelarPago>;
-
-    fn handle(&mut self, msg: CancelarPago, _ctx: &mut Self::Context) -> MessageResult<CancelarPago> {
+    fn handle_cancelar(&mut self, msg: CancelarPago) -> RespuestaPago {
         let tid = msg.transaccion_id.to_string();
-        let respuesta = match self.transacciones.get_mut(&tid) {
+        match self.transacciones.get_mut(&tid) {
             Some(tx) => {
                 tx.estado = EstadoTransaccion::Cancelada;
                 RespuestaPago {
@@ -154,7 +126,99 @@ impl Handler<CancelarPago> for ProcesadorPagos {
                 exito: false,
                 mensaje: "Transacción no encontrada".to_string(),
             },
-        };
-        MessageResult(respuesta)
+        }
+    }
+}
+
+impl Actor for ProcesadorPagos {
+    type Context = Context<Self>;
+
+    fn started(&mut self, ctx: &mut Self::Context) {
+        let bind_addr = self.addr_tcp.clone();
+        let invocador = ctx.address().recipient();
+        let notificar_error = ctx.address().recipient();
+        Acceptor::new(bind_addr, invocador, notificar_error).start();
+        info!("ProcesadorPagos: acceptor TCP iniciado en {}", self.addr_tcp);
+    }
+}
+
+impl Handler<ErrorConexion> for ProcesadorPagos {
+    type Result = ();
+
+    fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
+        log::warn!("ProcesadorPagos: error de conexión: {}", msg.error);
+    }
+}
+
+impl Handler<MensajeRecibido> for ProcesadorPagos {
+    type Result = ();
+
+    fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
+        let handler = msg.handler.clone();
+        match msg.tipo_mensaje.as_str() {
+            "PreautorizarPago" => {
+                if let Ok(req) = serde_json::from_str::<PreautorizarPago>(&msg.contenido) {
+                    let res = self.handle_preautorizar(req);
+                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    handler.do_send(EnviarMensaje {
+                        tipo: "RespuestaPago".to_string(),
+                        contenido: json,
+                        destino: String::new(),
+                    });
+                }
+            }
+            "CobrarPago" => {
+                if let Ok(req) = serde_json::from_str::<CobrarPago>(&msg.contenido) {
+                    let res = self.handle_cobrar(req);
+                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    handler.do_send(EnviarMensaje {
+                        tipo: "RespuestaPago".to_string(),
+                        contenido: json,
+                        destino: String::new(),
+                    });
+                }
+            }
+            "CancelarPago" => {
+                if let Ok(req) = serde_json::from_str::<CancelarPago>(&msg.contenido) {
+                    let res = self.handle_cancelar(req);
+                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    handler.do_send(EnviarMensaje {
+                        tipo: "RespuestaPago".to_string(),
+                        contenido: json,
+                        destino: String::new(),
+                    });
+                }
+            }
+            otro => {
+                log::warn!("ProcesadorPagos: mensaje TCP desconocido '{}'", otro);
+            }
+        }
+    }
+}
+
+/// Procesa una solicitud de pre-autorización de pago.
+impl Handler<PreautorizarPago> for ProcesadorPagos {
+    type Result = MessageResult<PreautorizarPago>;
+
+    fn handle(&mut self, msg: PreautorizarPago, _ctx: &mut Self::Context) -> MessageResult<PreautorizarPago> {
+        MessageResult(self.handle_preautorizar(msg))
+    }
+}
+
+/// Procesa una solicitud de cobro de pago.
+impl Handler<CobrarPago> for ProcesadorPagos {
+    type Result = MessageResult<CobrarPago>;
+
+    fn handle(&mut self, msg: CobrarPago, _ctx: &mut Self::Context) -> MessageResult<CobrarPago> {
+        MessageResult(self.handle_cobrar(msg))
+    }
+}
+
+/// Procesa una solicitud de cancelación de pago.
+impl Handler<CancelarPago> for ProcesadorPagos {
+    type Result = MessageResult<CancelarPago>;
+
+    fn handle(&mut self, msg: CancelarPago, _ctx: &mut Self::Context) -> MessageResult<CancelarPago> {
+        MessageResult(self.handle_cancelar(msg))
     }
 }

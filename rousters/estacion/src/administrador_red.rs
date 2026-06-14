@@ -1,43 +1,64 @@
-use actix::{Actor, Addr, Context};
-use common::{CobroPendiente, OperacionPendiente};
-use std::collections::VecDeque;
+use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
+use common::{
+    CobroPendiente, EntradaLog, EstadoBici, LockLiberado,
+    OperacionPendiente, PedirLockLog, LiberarLockLog, RespuestaLockLog,
+    PreautorizarPago, CobrarPago, NotificarEstadoEstacion,
+    timestamp_secs,
+};
+use log::{info, warn};
+use network::{conectar, EnviarMensaje, MensajeRecibido, CommunicationHandler, ErrorConexion};
+use std::collections::{HashMap, VecDeque};
 
 use crate::estacion::EstacionActor;
 
-/// Actor interno de la estación que gestiona toda comunicación externa.
-///
-/// Implementa **Store and Forward**: persiste operaciones en disco y las
-/// reenvía cuando la red se recupera. Es el único actor que pide y libera
-/// locks del log global contra el líder del clúster coordinador.
-///
-/// Mantiene colas independientes para:
-/// - Operaciones pendientes de loguear en el coordinador (`cola_pendientes`).
-/// - Cobros pendientes de enviar al `ProcesadorPagos` (`cola_cobros`).
-#[allow(dead_code)]
-pub struct AdministradorRed {
-    /// Dirección del `EstacionActor` para notificar resultados.
-    pub(crate) addr_estacion: Addr<EstacionActor>,
-    /// Dirección TCP del líder actual del clúster coordinador.
-    pub(crate) addr_lider: Option<String>,
-    /// Dirección TCP del `ProcesadorPagos`.
-    pub(crate) addr_banco: String,
-    /// Cola de operaciones pendientes de loguear en el coordinador.
-    pub(crate) cola_pendientes: VecDeque<OperacionPendiente>,
-    /// Cola de cobros pendientes de enviar al banco.
-    pub(crate) cola_cobros: VecDeque<CobroPendiente>,
-    /// Indica si hay conexión activa con el coordinador.
-    pub(crate) conectado_coordinador: bool,
-    /// Indica si hay conexión activa con el banco.
-    pub(crate) conectado_banco: bool,
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct RegistrarRobo {
+    #[allow(dead_code)]
+    pub estado_actualizado: HashMap<u32, EstadoBici>,
+    pub entrada: EntradaLog,
 }
 
-#[allow(dead_code)]
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ConectarCoordinador {
+    pub addr_tcp: String,
+}
+
+#[derive(Message, Clone)]
+#[rtype(result = "()")]
+pub struct SolicitarAlquilerCompleto {
+    pub usuario_id: u32,
+    pub bici_id: u32,
+    pub slot_id: u32,
+    pub transaccion_id: String,
+    pub monto_preautorizado: f64,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct SolicitarDevolucionCompleto {
+    pub usuario_id: u32,
+    pub bici_id: u32,
+    pub slot_id: u32,
+    pub transaccion_id: String,
+}
+
+/// Actor interno de la estación que gestiona toda comunicación externa.
+pub struct AdministradorRed {
+    pub(crate) addr_estacion: Addr<EstacionActor>,
+    pub(crate) addr_lider: Option<String>,
+    pub(crate) addr_banco: String,
+    pub(crate) cola_pendientes: VecDeque<OperacionPendiente>,
+    pub(crate) cola_cobros: VecDeque<CobroPendiente>,
+    pub(crate) conectado_coordinador: bool,
+    pub(crate) conectado_banco: bool,
+    handler_coordinador: Option<Addr<CommunicationHandler>>,
+    handler_banco: Option<Addr<CommunicationHandler>>,
+    pendiente_alquiler: Option<SolicitarAlquilerCompleto>,
+}
+
 impl AdministradorRed {
-    /// Crea un nuevo `AdministradorRed`.
-    ///
-    /// # Arguments
-    /// - `addr_estacion`: dirección del `EstacionActor` para enviar resultados.
-    /// - `addr_banco`: dirección TCP del `ProcesadorPagos`.
     pub fn new(addr_estacion: Addr<EstacionActor>, addr_banco: String) -> Self {
         Self {
             addr_estacion,
@@ -47,10 +68,272 @@ impl AdministradorRed {
             cola_cobros: VecDeque::new(),
             conectado_coordinador: false,
             conectado_banco: false,
+            handler_coordinador: None,
+            handler_banco: None,
+            pendiente_alquiler: None,
+        }
+    }
+
+    fn enviar_al_banco(&self, tipo: &str, contenido: String) {
+        if let Some(ref handler) = self.handler_banco {
+            handler.do_send(EnviarMensaje {
+                tipo: tipo.to_string(),
+                contenido,
+                destino: String::new(),
+            });
+        } else {
+            warn!("AdministradorRed: sin conexión al banco, no se puede enviar {}", tipo);
+        }
+    }
+
+    fn enviar_al_coordinador(&self, tipo: &str, contenido: String) {
+        if let Some(ref handler) = self.handler_coordinador {
+            handler.do_send(EnviarMensaje {
+                tipo: tipo.to_string(),
+                contenido,
+                destino: String::new(),
+            });
+        } else {
+            warn!("AdministradorRed: sin conexión al coordinador, no se puede enviar {}", tipo);
         }
     }
 }
 
 impl Actor for AdministradorRed {
     type Context = Context<Self>;
+
+    fn started(&mut self, ctx: &mut Self::Context) {
+        // Conectar al banco
+        let banco_addr = self.addr_banco.clone();
+        let admin_red = ctx.address();
+        actix::spawn(async move {
+            info!("AdministradorRed: conectando al banco en {}", banco_addr);
+            match conectar(&banco_addr, admin_red.clone().recipient(), admin_red.clone().recipient()).await {
+                Ok(handler) => {
+                    admin_red.do_send(BancoConectado(handler));
+                }
+                Err(e) => {
+                    warn!("AdministradorRed: no se pudo conectar al banco: {}", e);
+                }
+            }
+        });
+    }
+}
+
+struct BancoConectado(Addr<CommunicationHandler>);
+
+impl actix::Message for BancoConectado {
+    type Result = ();
+}
+
+impl Handler<BancoConectado> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: BancoConectado, _ctx: &mut Self::Context) {
+        self.handler_banco = Some(msg.0);
+        self.conectado_banco = true;
+        info!("AdministradorRed: conectado al banco");
+    }
+}
+
+impl Handler<ConectarCoordinador> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: ConectarCoordinador, ctx: &mut Self::Context) {
+        if self.addr_lider.as_deref() == Some(&msg.addr_tcp) && self.conectado_coordinador {
+            return;
+        }
+        self.addr_lider = Some(msg.addr_tcp.clone());
+        let lider_addr = msg.addr_tcp.clone();
+        let admin_red = ctx.address();
+        actix::spawn(async move {
+            info!("AdministradorRed: conectando al líder en {}", lider_addr);
+            match conectar(&lider_addr, admin_red.clone().recipient(), admin_red.clone().recipient()).await {
+                Ok(handler) => {
+                    admin_red.do_send(CoordinadorConectado(handler));
+                }
+                Err(e) => {
+                    warn!("AdministradorRed: no se pudo conectar al líder {}: {}", lider_addr, e);
+                }
+            }
+        });
+    }
+}
+
+struct CoordinadorConectado(Addr<CommunicationHandler>);
+
+impl actix::Message for CoordinadorConectado {
+    type Result = ();
+}
+
+impl Handler<CoordinadorConectado> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: CoordinadorConectado, _ctx: &mut Self::Context) {
+        self.handler_coordinador = Some(msg.0);
+        self.conectado_coordinador = true;
+        info!("AdministradorRed: conectado al coordinador");
+        self.procesar_cola_pendientes();
+    }
+}
+
+impl Handler<ErrorConexion> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
+        log::warn!("AdministradorRed: error de conexión: {}", msg.error);
+    }
+}
+
+impl Handler<MensajeRecibido> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
+        match msg.tipo_mensaje.as_str() {
+            "RespuestaPago" => {
+                info!("AdministradorRed: recibida RespuestaPago");
+                if let Some(pendiente) = self.pendiente_alquiler.take() {
+                    // Preautorización exitosa, ahora pedir lock
+                    let operacion_id = format!("alquiler-{}-{}", pendiente.bici_id, pendiente.transaccion_id);
+                    self.enviar_al_coordinador("PedirLockLog", serde_json::to_string(&PedirLockLog {
+                        estacion_id: 0,
+                        operacion_id,
+                    }).unwrap_or_default());
+                }
+            }
+            "RespuestaLockLog" => {
+                if let Ok(resp) = serde_json::from_str::<RespuestaLockLog>(&msg.contenido) {
+                    self.handle_respuesta_lock_log(resp);
+                }
+            }
+            "LockLiberado" => {
+                if let Ok(resp) = serde_json::from_str::<LockLiberado>(&msg.contenido) {
+                    self.handle_lock_liberado(resp);
+                }
+            }
+            otro => {
+                log::warn!("AdministradorRed: mensaje TCP desconocido '{}'", otro);
+            }
+        }
+    }
+}
+
+impl Handler<RegistrarRobo> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: RegistrarRobo, _ctx: &mut Self::Context) {
+        info!(
+            "AdministradorRed: robo recibido para bici {} (op: {}). Pendiente de envío al coordinador.",
+            msg.entrada.bici_id,
+            msg.entrada.operacion_id,
+        );
+
+        self.cola_pendientes.push_back(OperacionPendiente {
+            operacion_id: 0,
+            nueva_entrada: msg.entrada,
+            reintentos: 0,
+        });
+
+        if self.conectado_coordinador {
+            self.procesar_cola_pendientes();
+        }
+    }
+}
+
+impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: SolicitarAlquilerCompleto, _ctx: &mut Self::Context) {
+        info!("AdministradorRed: iniciando flujo de alquiler para bici {}", msg.bici_id);
+        // 1. Preautorizar pago
+        self.pendiente_alquiler = Some(msg.clone());
+        let json = serde_json::to_string(&PreautorizarPago {
+            transaccion_id: 0,
+            usuario_id: msg.usuario_id,
+            bici_id: msg.bici_id,
+            estacion_origen_id: 0,
+            monto: msg.monto_preautorizado,
+        }).unwrap_or_default();
+        self.enviar_al_banco("PreautorizarPago", json);
+    }
+}
+
+impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: SolicitarDevolucionCompleto, _ctx: &mut Self::Context) {
+        info!("AdministradorRed: iniciando flujo de devolución para bici {}", msg.bici_id);
+        let json = serde_json::to_string(&CobrarPago {
+            transaccion_id: 0,
+            monto_final: 0.0,
+            estacion_destino_id: 0,
+            timestamp_devolucion: timestamp_secs(),
+        }).unwrap_or_default();
+        self.enviar_al_banco("CobrarPago", json);
+
+        // Notificar estado al coordinador
+        self.enviar_al_coordinador("NotificarEstadoEstacion", serde_json::to_string(
+            &NotificarEstadoEstacion {
+                estacion_id: 0,
+                slots_libres: 0,
+                slots_ocupados: 0,
+                timestamp: timestamp_secs(),
+            }
+        ).unwrap_or_default());
+    }
+}
+
+impl AdministradorRed {
+    fn procesar_cola_pendientes(&mut self) {
+        while let Some(op) = self.cola_pendientes.front() {
+            if let Some(ref handler) = self.handler_coordinador {
+                let op_id = op.nueva_entrada.operacion_id.clone();
+                handler.do_send(EnviarMensaje {
+                    tipo: "PedirLockLog".to_string(),
+                    contenido: serde_json::to_string(&PedirLockLog {
+                        estacion_id: 0,
+                        operacion_id: op_id.clone(),
+                    }).unwrap_or_default(),
+                    destino: String::new(),
+                });
+                info!("AdministradorRed: solicitando lock para operación {}", op_id);
+                return;
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    fn procesar_cola_cobros(&mut self) {
+        while let Some(cobro) = self.cola_cobros.front() {
+            if let Some(ref handler) = self.handler_banco {
+                handler.do_send(EnviarMensaje {
+                    tipo: "CobrarPago".to_string(),
+                    contenido: serde_json::to_string(&cobro).unwrap_or_default(),
+                    destino: String::new(),
+                });
+                return;
+            }
+        }
+    }
+
+    fn handle_respuesta_lock_log(&mut self, msg: RespuestaLockLog) {
+        if msg.otorgado {
+            info!("AdministradorRed: lock otorgado para operación {}", msg.operacion_id);
+            if let Some(op) = self.cola_pendientes.pop_front() {
+                self.enviar_al_coordinador("LiberarLockLog", serde_json::to_string(&LiberarLockLog {
+                    estacion_id: 0,
+                    operacion_id: msg.operacion_id.clone(),
+                    estado_actualizado: msg.estado_actual.clone(),
+                    nueva_entrada: op.nueva_entrada,
+                }).unwrap_or_default());
+            }
+        } else {
+            info!("AdministradorRed: lock no disponible para operación {}, encolado", msg.operacion_id);
+        }
+    }
+
+    fn handle_lock_liberado(&mut self, msg: LockLiberado) {
+        info!("AdministradorRed: lock liberado para operación {}, éxito={}", msg.operacion_id, msg.exito);
+        self.procesar_cola_pendientes();
+    }
 }

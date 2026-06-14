@@ -1,5 +1,5 @@
 use common::RespuestaOperacion;
-use log::info;
+use log::{info, warn};
 
 use super::EstacionActor;
 
@@ -36,15 +36,32 @@ impl EstacionActor {
     pub(crate) fn handle_confirmar_devolucion(
         &mut self,
         bici_id: u32,
-        _estacion_destino_id: u32,
+        estacion_destino_id: u32,
         _timestamp: u64,
-        _monto_final: f64,
+        monto_final: f64,
     ) {
-        if let Some(_prestamo) = self.bicicletas_prestadas.get_mut(&bici_id) {}
+        if let Some(_prestamo) = self.bicicletas_prestadas.remove(&bici_id) {
+            info!(
+                "Estación {}: bici {} devuelta en estación {}, monto cobrado=${:.2}",
+                self.id, bici_id, estacion_destino_id, monto_final
+            );
+        } else {
+            warn!(
+                "Estación {}: confirmación de devolución para bici {} sin préstamo activo",
+                self.id, bici_id
+            );
+        }
     }
 
-    /// Responde una consulta de estado (pendiente de implementación).
-    pub(crate) fn handle_consultar_estado(&self, _consulta_id: u32) {}
+    /// Responde una consulta de estado con los slots actuales.
+    pub(crate) fn handle_consultar_estado(&self, consulta_id: u32) {
+        let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count();
+        let ocupados = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Ocupado(_))).count();
+        info!(
+            "Estación {}: consulta {} - {} slots libres, {} ocupados, {} préstamos activos",
+            self.id, consulta_id, libres, ocupados, self.bicicletas_prestadas.len()
+        );
+    }
 
     /// Procesa el resultado de una operación sobre el log global.
     pub(crate) fn handle_resultado_operacion_log(
