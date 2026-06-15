@@ -56,15 +56,13 @@ impl EstacionActor {
         id: u32,
         cant_slots: u32,
         bind_addr: String,
+        coordenadas_estacion: Coordenadas,
         coordinadores: Vec<String>,
         addr_banco: String,
     ) -> Self {
         Self {
             id,
-            coordenadas: Coordenadas {
-                latitud: 0.0,
-                longitud: 0.0,
-            },
+            coordenadas: coordenadas_estacion,
             slots: Vec::new(),
             estado_slots: vec![EstadoSlot::Libre; cant_slots as usize],
             bicicletas_prestadas: HashMap::new(),

@@ -13,7 +13,7 @@ mod error;
 
 use actix::Actor;
 use crate::estacion::EstacionActor;
-use common::parse_arg;
+use common::{parse_arg, Coordenadas};
 use log::info;
 use std::env;
 
@@ -25,8 +25,10 @@ async fn main() {
     let estacion_id: u32 = parse_arg(&args[1], "estacion_id");
     let cant_slots: u32 = parse_arg(&args[2], "cant_slots");
     let bind_addr = &args[3];
-    let coordinadores_str = &args[4];
-    let addr_banco = &args[5];
+    let latitud: f64 = parse_arg(&args[4], "latitud");
+    let longitud: f64 = parse_arg(&args[5], "longitud");
+    let coordinadores_str = &args[6];
+    let addr_banco = &args[7];
 
     info!(
         "Estacion {} iniciando en {} con {} slots",
@@ -44,6 +46,7 @@ async fn main() {
         estacion_id,
         cant_slots,
         bind_addr.to_string(),
+        Coordenadas { latitud, longitud },
         coordinadores,
         addr_banco.to_string(),
     );

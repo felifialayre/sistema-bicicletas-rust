@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::EstacionActor;
 use crate::administrador_red::{
-    AdministradorRed, ConectarCoordinador, SolicitarAlquilerCompleto, SolicitarDevolucionCompleto,
+    AdministradorRed, ConectarCoordinador, EnviarAlLider, SolicitarAlquilerCompleto, SolicitarDevolucionCompleto,
 };
 use crate::slot_actor::SlotActor;
 
@@ -140,37 +140,38 @@ impl Handler<MensajeRecibido> for EstacionActor {
                 if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
                     self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
                     info!("Estación {}: líder actual es nodo {} en {}", self.id, info.id_lider, info.addr_tcp_lider);
-                    // Decirle a AdministradorRed que se conecte al líder
+                    // Decirle a AdministradorRed que se conecte al líder y
+                    // enrutar el registro/estado por él (al líder real).
                     if let Some(ref admin) = self.addr_admin_red {
                         admin.do_send(ConectarCoordinador {
                             addr_tcp: info.addr_tcp_lider.clone(),
                         });
+
+                        // Registrar estación con el líder
+                        let json = serde_json::to_string(&common::RegistrarEstacion {
+                            estacion_id: self.id,
+                            coordenadas: self.coordenadas.clone(),
+                            addr_tcp: self.bind_addr.clone(),
+                        }).unwrap_or_default();
+                        admin.do_send(EnviarAlLider {
+                            tipo: "RegistrarEstacion".to_string(),
+                            contenido: json,
+                        });
+
+                        // Notificar estado inicial
+                        let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count() as u32;
+                        let ocupados = self.estado_slots.len() as u32 - libres;
+                        let json2 = serde_json::to_string(&NotificarEstadoEstacion {
+                            estacion_id: self.id,
+                            slots_libres: libres,
+                            slots_ocupados: ocupados,
+                            timestamp: timestamp_secs(),
+                        }).unwrap_or_default();
+                        admin.do_send(EnviarAlLider {
+                            tipo: "NotificarEstadoEstacion".to_string(),
+                            contenido: json2,
+                        });
                     }
-                    // Registrar estación con el líder
-                    let json = serde_json::to_string(&common::RegistrarEstacion {
-                        estacion_id: self.id,
-                        coordenadas: self.coordenadas.clone(),
-                        addr_tcp: self.bind_addr.clone(),
-                    }).unwrap_or_default();
-                    handler.do_send(EnviarMensaje {
-                        tipo: "RegistrarEstacion".to_string(),
-                        contenido: json,
-                        destino: String::new(),
-                    });
-                    // Notificar estado inicial
-                    let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count() as u32;
-                    let ocupados = self.estado_slots.len() as u32 - libres;
-                    let json2 = serde_json::to_string(&NotificarEstadoEstacion {
-                        estacion_id: self.id,
-                        slots_libres: libres,
-                        slots_ocupados: ocupados,
-                        timestamp: timestamp_secs(),
-                    }).unwrap_or_default();
-                    handler.do_send(EnviarMensaje {
-                        tipo: "NotificarEstadoEstacion".to_string(),
-                        contenido: json2,
-                        destino: String::new(),
-                    });
                 }
             }
             "NuevaEstacionVecina" => {

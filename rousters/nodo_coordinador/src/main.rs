@@ -41,14 +41,12 @@ async fn main() {
         if parte.is_empty() {
             continue;
         }
-        let mut partes = parte.split(':');
-        let id_str = partes.next().unwrap_or("");
+        let Some((id_str, addr)) = parte.split_once(':') else {
+            log::warn!("vecino mal formado, se ignora: {}", parte);
+            continue;
+        };
         let id: u32 = parse_arg(id_str, "vecino_id");
-        let addr = partes
-            .next()
-            .unwrap_or("")
-            .to_string();
-        vecinos.push((id, addr));
+        vecinos.push((id, addr.to_string()));
     }
 
     let persistencia = Persistencia::new(nodo_id).expect("Error creando persistencia");

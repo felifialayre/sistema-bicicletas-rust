@@ -46,28 +46,42 @@ impl Actor for NodoCoordinador {
         let vecinos = self.vecinos.clone();
         for (vecino_id, vecino_addr) in vecinos {
             let addr_clone = addr_nodo.clone();
+            let id_clone = self.id;
+            let tcp_addr_clone = bind_addr.clone();
             actix::spawn(async move {
                 info!("Nodo: conectando a vecino {} en {}", vecino_id, vecino_addr);
-                match conectar(&vecino_addr, addr_clone.clone().recipient(), addr_clone.recipient()).await {
-                    Ok(handler) => {
-                        // Enviar identificación
-                        let json = serde_json::to_string(&InfoNodo {
-                            id: 0, // placeholder
-                            addr_tcp: String::new(),
-                        }).unwrap_or_default();
-                        handler.do_send(EnviarMensaje {
-                            tipo: "Identificacion".to_string(),
-                            contenido: json,
-                            destino: String::new(),
-                        });
-                        info!("Nodo: conectado a vecino {} en {}", vecino_id, vecino_addr);
-                    }
-                    Err(e) => {
-                        log::warn!("Nodo: no se pudo conectar a vecino {} en {}: {}", vecino_id, vecino_addr, e);
+                let mut handler = None;
+                for intento in 1..=10 {
+                    match conectar(&vecino_addr, addr_clone.clone().recipient(), addr_clone.clone().recipient()).await {
+                        Ok(h) => {
+                            handler = Some(h);
+                            break;
+                        }
+                        Err(e) => {
+                            log::warn!("Nodo: intento {} fallido con vecino {} en {}: {}; reintento...", intento, vecino_id, vecino_addr, e);
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        }
                     }
                 }
+                let Some(handler) = handler else {
+                    log::warn!("Nodo: no se pudo conectar a vecino {} en {} tras 10 intentos", vecino_id, vecino_addr);
+                    return;
+                };
+
+                // Enviar identificación con nuestra identidad real.
+                let json = serde_json::to_string(&InfoNodo {
+                    id: id_clone,
+                    addr_tcp: tcp_addr_clone.clone(),
+                }).unwrap_or_default();
+                handler.do_send(EnviarMensaje {
+                    tipo: "Identificacion".to_string(),
+                    contenido: json,
+                    destino: vecino_id.to_string(),
+                });
+                info!("Nodo: conectado a vecino {} en {}", vecino_id, vecino_addr);
             });
         }
+        ctx.notify_later(IniciarEleccion,std::time::Duration::from_secs(2));
     }
 
     fn stopping(&mut self, _ctx: &mut Self::Context) -> Running {

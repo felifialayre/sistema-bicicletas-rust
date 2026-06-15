@@ -10,6 +10,12 @@ NODOS_COORD=(9001 9002 9003)
 ESTACIONES=(7001 7002)
 SLOTS=10
 
+# Coordenadas geográficas por estación (lat lng), cercanas entre sí (Buenos Aires).
+declare -A ESTACION_COORDS=(
+    [7001]="-34.6037 -58.3816"
+    [7002]="-34.6090 -58.3700"
+)
+
 cleanup() {
     echo ""
     echo "Deteniendo procesos..."
@@ -79,8 +85,10 @@ done
 
 for port in "${ESTACIONES[@]}"; do
     id=$((port - 7000))
-    info "Iniciando Estacion $id en 127.0.0.1:$port..."
-    RUST_LOG=info ./target/release/estacion "$id" "$SLOTS" "127.0.0.1:$port" "$COORD_LIST" "$PAGOS_ADDR" &
+    coords="${ESTACION_COORDS[$port]}"
+    info "Iniciando Estacion $id en 127.0.0.1:$port (coords $coords)..."
+    # $coords sin comillas: se expande a dos argumentos (lat y lng).
+    RUST_LOG=info ./target/release/estacion "$id" "$SLOTS" "127.0.0.1:$port" $coords "$COORD_LIST" "$PAGOS_ADDR" &
     pids+=($!)
 done
 

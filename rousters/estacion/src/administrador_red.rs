@@ -37,6 +37,13 @@ pub struct SolicitarAlquilerCompleto {
 
 #[derive(Message)]
 #[rtype(result = "()")]
+pub struct EnviarAlLider {
+    pub tipo: String,
+    pub contenido: String,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
 pub struct SolicitarDevolucionCompleto {
     pub usuario_id: u32,
     pub bici_id: u32,
@@ -51,6 +58,7 @@ pub struct AdministradorRed {
     pub(crate) addr_banco: String,
     pub(crate) cola_pendientes: VecDeque<OperacionPendiente>,
     pub(crate) cola_cobros: VecDeque<CobroPendiente>,
+    pub(crate) mensajes_pendientes_lider: VecDeque<(String, String)>,
     pub(crate) conectado_coordinador: bool,
     pub(crate) conectado_banco: bool,
     handler_coordinador: Option<Addr<CommunicationHandler>>,
@@ -66,6 +74,7 @@ impl AdministradorRed {
             addr_banco,
             cola_pendientes: VecDeque::new(),
             cola_cobros: VecDeque::new(),
+            mensajes_pendientes_lider: VecDeque::new(),
             conectado_coordinador: false,
             conectado_banco: false,
             handler_coordinador: None,
@@ -172,6 +181,9 @@ impl Handler<CoordinadorConectado> for AdministradorRed {
     fn handle(&mut self, msg: CoordinadorConectado, _ctx: &mut Self::Context) {
         self.handler_coordinador = Some(msg.0);
         self.conectado_coordinador = true;
+        while let Some((tipo, contenido)) = self.mensajes_pendientes_lider.pop_front() {
+            self.enviar_al_coordinador(&tipo, contenido);
+        }
         info!("AdministradorRed: conectado al coordinador");
         self.procesar_cola_pendientes();
     }
@@ -283,6 +295,17 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
     }
 }
 
+impl Handler<EnviarAlLider> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, msg: EnviarAlLider, _ctx: &mut Self::Context) {
+        if self.conectado_coordinador && self.handler_coordinador.is_some(){
+            self.enviar_al_coordinador(&msg.tipo, msg.contenido);
+        } else {
+            self.mensajes_pendientes_lider.push_back((msg.tipo, msg.contenido));
+        }
+    }
+}
 impl AdministradorRed {
     fn procesar_cola_pendientes(&mut self) {
         while let Some(op) = self.cola_pendientes.front() {

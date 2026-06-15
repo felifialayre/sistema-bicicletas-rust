@@ -115,10 +115,10 @@ impl Actor for AppUsuario {
                 print!("Opción: ");
                 io::stdout().flush().ok();
 
-                let mut input = String::new();
-                if io::stdin().read_line(&mut input).is_err() {
-                    break;
-                }
+                let input = match leer_linea().await {
+                    Some(s) => s,
+                    None => break,
+                };
                 let opcion = input.trim().to_string();
 
                 match opcion.as_str() {
@@ -146,15 +146,19 @@ impl Actor for AppUsuario {
                         }
                         print!("Seleccione estación (1-{}): ", estaciones.len());
                         io::stdout().flush().ok();
-                        let mut sel = String::new();
-                        if io::stdin().read_line(&mut sel).is_err() { break; }
+                        let sel = match leer_linea().await {
+                            Some(s) => s,
+                            None => break,
+                        };
                         let idx: usize = sel.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
                         if let Some(est) = estaciones.get(idx) {
                             let addr_tcp = est.addr_tcp.clone();
                             print!("Ingrese slot_id (0-19): ");
                             io::stdout().flush().ok();
-                            let mut slot = String::new();
-                            if io::stdin().read_line(&mut slot).is_err() { break; }
+                            let slot = match leer_linea().await {
+                                Some(s) => s,
+                                None => break,
+                            };
                             let slot_id: u32 = slot.trim().parse().unwrap_or(0);
                             let json = serde_json::to_string(&SolicitarAlquiler {
                                 usuario_id: user_id,
@@ -186,8 +190,10 @@ impl Actor for AppUsuario {
                             }
                             print!("Seleccione estación (1-{}): ", estaciones.len());
                             io::stdout().flush().ok();
-                            let mut sel = String::new();
-                            if io::stdin().read_line(&mut sel).is_err() { break; }
+                            let sel = match leer_linea().await {
+                                Some(s) => s,
+                                None => break,
+                            };
                             let idx: usize = sel.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
                             match estaciones.get(idx) {
                                 Some(e) => e.addr_tcp.clone(),
@@ -199,13 +205,17 @@ impl Actor for AppUsuario {
                         };
                         print!("Ingrese bici_id a devolver: ");
                         io::stdout().flush().ok();
-                        let mut bici = String::new();
-                        if io::stdin().read_line(&mut bici).is_err() { break; }
+                        let bici = match leer_linea().await {
+                            Some(s) => s,
+                            None => break,
+                        };
                         let bici_id: u32 = bici.trim().parse().unwrap_or(0);
                         print!("Ingrese slot_id (0-19): ");
                         io::stdout().flush().ok();
-                        let mut slot = String::new();
-                        if io::stdin().read_line(&mut slot).is_err() { break; }
+                        let slot = match leer_linea().await {
+                            Some(s) => s,
+                            None => break,
+                        };
                         let slot_id: u32 = slot.trim().parse().unwrap_or(0);
                         let json = serde_json::to_string(&SolicitarDevolucion {
                             usuario_id: user_id,
@@ -226,12 +236,16 @@ impl Actor for AppUsuario {
                     }
                     "4" => {
                         println!("Ingrese nueva latitud (ej: -34.6037): ");
-                        let mut lat = String::new();
-                        if io::stdin().read_line(&mut lat).is_err() { break; }
+                        let lat = match leer_linea().await {
+                            Some(s) => s,
+                            None => break,
+                        };
                         let latitud: f64 = lat.trim().parse().unwrap_or(-34.6037);
                         println!("Ingrese nueva longitud (ej: -58.3816): ");
-                        let mut lng = String::new();
-                        if io::stdin().read_line(&mut lng).is_err() { break; }
+                        let lng = match leer_linea().await {
+                            Some(s) => s,
+                            None => break,
+                        };
                         let longitud: f64 = lng.trim().parse().unwrap_or(-58.3816);
                         addr.do_send(SetCoordenadas(Coordenadas { latitud, longitud }));
                         println!("Coordenadas actualizadas. Consulte estaciones (opción 1) para ver cambios.");
@@ -247,6 +261,22 @@ impl Actor for AppUsuario {
             }
         });
     }
+}
+
+/// Lee una línea de stdin sin bloquear el runtime: la lectura corre en un
+/// hilo del pool de `spawn_blocking`, y el `.await` cede el control al event
+/// loop para que procese mensajes TCP mientras el usuario teclea.
+async fn leer_linea() -> Option<String> {
+    tokio::task::spawn_blocking(|| {
+        let mut s = String::new();
+        match std::io::stdin().read_line(&mut s) {
+            Ok(0) | Err(_) => None, // EOF o error
+            Ok(_) => Some(s),
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 // ── Mensajes internos ──────────────────────────────────────
