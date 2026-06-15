@@ -28,6 +28,7 @@ impl EstacionActor {
                 bici_id: None,
                 transaccion_id: None,
                 monto: None,
+                addr_tcp_estacion: None,
             };
         }
 
@@ -38,6 +39,7 @@ impl EstacionActor {
                 bici_id: None,
                 transaccion_id: None,
                 monto: None,
+                addr_tcp_estacion: None,
             },
             EstadoSlot::Ocupado(bici_id) => {
                 let bici_id = *bici_id;
@@ -62,6 +64,7 @@ impl EstacionActor {
                     bici_id: Some(bici_id),
                     transaccion_id: Some(transaccion_id),
                     monto: None,
+                    addr_tcp_estacion: None,
                 }
             }
         }
@@ -90,6 +93,7 @@ impl EstacionActor {
                 bici_id: None,
                 transaccion_id: None,
                 monto: None,
+                addr_tcp_estacion: None,
             };
         }
 
@@ -100,6 +104,7 @@ impl EstacionActor {
                 bici_id: None,
                 transaccion_id: None,
                 monto: None,
+                addr_tcp_estacion: None,
             },
             EstadoSlot::Libre => {
                 self.estado_slots[idx] = EstadoSlot::Ocupado(bici_id);
@@ -114,6 +119,7 @@ impl EstacionActor {
                     bici_id: None,
                     transaccion_id: None,
                     monto: Some(0.0),
+                    addr_tcp_estacion: None,
                 }
             }
         }

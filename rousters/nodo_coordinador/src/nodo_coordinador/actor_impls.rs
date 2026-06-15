@@ -256,11 +256,10 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
             "ConsultarDisponibilidadCercana" => {
                 if let Ok(consulta) = serde_json::from_str::<ConsultarDisponibilidadCercana>(&msg.contenido) {
                     if self.rol != RolNodo::Lider {
-                        let json = serde_json::to_string(&RespuestaDisponibilidadCercana {
-                            estaciones: Vec::new(),
-                        }).unwrap_or_default();
+                        let lider_info = self.handle_quien_es_lider();
+                        let json = serde_json::to_string(&lider_info).unwrap_or_default();
                         handler.do_send(EnviarMensaje {
-                            tipo: "RespuestaDisponibilidadCercana".to_string(),
+                            tipo: "InfoLider".to_string(),
                             contenido: json,
                             destino: String::new(),
                         });
@@ -301,6 +300,7 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                     Some(addr) => addr.clone(),
                     None => return,
                 };
+                let mi_id = self.id;
 
                 actix::spawn(async move {
                     let entradas = gestor_log
@@ -309,7 +309,7 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         .unwrap_or_default();
 
                     let contenido = serde_json::to_string(&RespuestaLog {
-                        nodo_id: 0,
+                        nodo_id: mi_id,
                         entradas: &entradas,
                     })
                     .unwrap_or_default();

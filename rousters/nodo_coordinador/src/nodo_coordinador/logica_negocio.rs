@@ -14,6 +14,10 @@ const TIMEOUT_ELECCION: Duration = Duration::from_secs(3);
 
 impl NodoCoordinador {
     pub(crate) fn iniciar_eleccion(&mut self, ctx: &mut Context<Self>) {
+        if self.rol == RolNodo::Lider {
+            info!("Nodo {}: ya soy líder, ignorando elección", self.id);
+            return;
+        }
         info!("Nodo {}: iniciando elección", self.id);
         self.en_eleccion = true;
         self.esperando_oks.clear();
@@ -64,8 +68,10 @@ impl NodoCoordinador {
         if id_nodo_remitente < self.id {
             // Responder Ok al remitente
             self.enviar_a_vecino(id_nodo_remitente, "Ok", "{}");
-            // Iniciar nuestra propia elección
-            self.iniciar_eleccion(ctx);
+            // Iniciar nuestra propia elección (solo si no soy líder)
+            if self.rol != RolNodo::Lider {
+                self.iniciar_eleccion(ctx);
+            }
         }
         // Si el remitente tiene ID mayor, no hacemos nada (él ganará)
     }

@@ -2,7 +2,7 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 use common::{
     CobroPendiente, EntradaLog, EstadoBici, LockLiberado,
     OperacionPendiente, PedirLockLog, LiberarLockLog, RespuestaLockLog,
-    PreautorizarPago, CobrarPago, NotificarEstadoEstacion,
+    PreautorizarPago, CobrarPago,
     timestamp_secs,
 };
 use log::{info, warn};
@@ -223,6 +223,12 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                     self.handle_lock_liberado(resp);
                 }
             }
+            "VecinasExistentes" => {
+                info!("AdministradorRed: recibidas {} vecinas existentes",
+                    serde_json::from_str::<common::VecinasExistentes>(&msg.contenido)
+                        .map(|v| v.vecinas.len())
+                        .unwrap_or(0));
+            }
             otro => {
                 log::warn!("AdministradorRed: mensaje TCP desconocido '{}'", otro);
             }
@@ -282,16 +288,6 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
             timestamp_devolucion: timestamp_secs(),
         }).unwrap_or_default();
         self.enviar_al_banco("CobrarPago", json);
-
-        // Notificar estado al coordinador
-        self.enviar_al_coordinador("NotificarEstadoEstacion", serde_json::to_string(
-            &NotificarEstadoEstacion {
-                estacion_id: 0,
-                slots_libres: 0,
-                slots_ocupados: 0,
-                timestamp: timestamp_secs(),
-            }
-        ).unwrap_or_default());
     }
 }
 

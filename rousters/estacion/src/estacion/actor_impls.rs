@@ -87,7 +87,8 @@ impl Handler<MensajeRecibido> for EstacionActor {
         match msg.tipo_mensaje.as_str() {
             "SolicitarAlquiler" => {
                 if let Ok(req) = serde_json::from_str::<SolicitarAlquiler>(&msg.contenido) {
-                    let res = self.procesar_alquiler(req.usuario_id, req.slot_id);
+                    let mut res = self.procesar_alquiler(req.usuario_id, req.slot_id);
+                    res.addr_tcp_estacion = Some(self.bind_addr.clone());
                     if res.exito {
                         if let Some(bici_id) = res.bici_id {
                             // Iniciar flujo async (PreautorizarPago + NotificarEstado)
@@ -101,6 +102,8 @@ impl Handler<MensajeRecibido> for EstacionActor {
                                 });
                             }
                         }
+                        // Notificar estado actualizado al coordinador
+                        self.notificar_estado_al_coordinador();
                     }
                     let json = serde_json::to_string(&res).unwrap_or_default();
                     handler.do_send(EnviarMensaje {
@@ -112,7 +115,8 @@ impl Handler<MensajeRecibido> for EstacionActor {
             }
             "SolicitarDevolucion" => {
                 if let Ok(req) = serde_json::from_str::<SolicitarDevolucion>(&msg.contenido) {
-                    let res = self.procesar_devolucion(req.usuario_id, req.bici_id, req.slot_id);
+                    let mut res = self.procesar_devolucion(req.usuario_id, req.bici_id, req.slot_id);
+                    res.addr_tcp_estacion = Some(self.bind_addr.clone());
                     if res.exito {
                         if let Some(ref admin) = self.addr_admin_red {
                             admin.do_send(SolicitarDevolucionCompleto {
@@ -122,6 +126,8 @@ impl Handler<MensajeRecibido> for EstacionActor {
                                 transaccion_id: String::new(),
                             });
                         }
+                        // Notificar estado actualizado al coordinador
+                        self.notificar_estado_al_coordinador();
                     }
                     let json = serde_json::to_string(&res).unwrap_or_default();
                     handler.do_send(EnviarMensaje {
@@ -302,5 +308,23 @@ impl Handler<ResultadoOperacionLog> for EstacionActor {
 
     fn handle(&mut self, msg: ResultadoOperacionLog, _ctx: &mut Self::Context) {
         self.handle_resultado_operacion_log(msg.operacion_id, msg.exito);
+    }
+}
+
+impl EstacionActor {
+    fn notificar_estado_al_coordinador(&self) {
+        if let Some(ref admin) = self.addr_admin_red {
+            let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count() as u32;
+            let ocupados = self.estado_slots.len() as u32 - libres;
+            admin.do_send(crate::administrador_red::EnviarAlLider {
+                tipo: "NotificarEstadoEstacion".to_string(),
+                contenido: serde_json::to_string(&NotificarEstadoEstacion {
+                    estacion_id: self.id,
+                    slots_libres: libres,
+                    slots_ocupados: ocupados,
+                    timestamp: timestamp_secs(),
+                }).unwrap_or_default(),
+            });
+        }
     }
 }

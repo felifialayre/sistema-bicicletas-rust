@@ -186,6 +186,7 @@ pub struct RespuestaOperacion {
     pub bici_id: Option<u32>,
     pub transaccion_id: Option<String>,
     pub monto: Option<f64>,
+    pub addr_tcp_estacion: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

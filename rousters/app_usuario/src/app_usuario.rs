@@ -134,6 +134,10 @@ impl Actor for AppUsuario {
                         addr.do_send(ConsultarEstaciones);
                     }
                     "2" => {
+                        if addr.send(GetPrestamoInfo).await.unwrap_or(None).is_some() {
+                            println!("Ya tiene un préstamo activo. Debe devolver la bicicleta antes de alquilar otra.");
+                            continue;
+                        }
                         let estaciones = addr.send(GetEstaciones).await.unwrap_or_default();
                         if estaciones.is_empty() {
                             println!("No hay estaciones disponibles. Use opción 1 primero.");
@@ -153,7 +157,8 @@ impl Actor for AppUsuario {
                         let idx: usize = sel.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
                         if let Some(est) = estaciones.get(idx) {
                             let addr_tcp = est.addr_tcp.clone();
-                            print!("Ingrese slot_id (0-19): ");
+                            let max_slot = est.slots_libres + est.slots_ocupados - 1;
+                            print!("Ingrese slot_id (0-{}): ", max_slot);
                             io::stdout().flush().ok();
                             let slot = match leer_linea().await {
                                 Some(s) => s,
@@ -180,37 +185,40 @@ impl Actor for AppUsuario {
                     "3" => {
                         let prestamo = addr.send(GetPrestamoInfo).await.unwrap_or(None);
                         let estaciones = addr.send(GetEstaciones).await.unwrap_or_default();
-                        let addr_tcp = if let Some((_bici, ref s)) = prestamo {
-                            s.clone()
-                        } else if !estaciones.is_empty() {
-                            println!("Estaciones disponibles para devolver:");
-                            for (i, est) in estaciones.iter().enumerate() {
-                                println!("{}. Estación #{} - {} libres - {}",
-                                    i+1, est.estacion_id, est.slots_libres, est.addr_tcp);
-                            }
-                            print!("Seleccione estación (1-{}): ", estaciones.len());
-                            io::stdout().flush().ok();
-                            let sel = match leer_linea().await {
-                                Some(s) => s,
-                                None => break,
-                            };
-                            let idx: usize = sel.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
-                            match estaciones.get(idx) {
-                                Some(e) => e.addr_tcp.clone(),
-                                None => { println!("Opción inválida."); continue; }
-                            }
-                        } else {
+                        if estaciones.is_empty() {
                             println!("No hay estaciones disponibles.");
                             continue;
-                        };
-                        print!("Ingrese bici_id a devolver: ");
+                        }
+                        println!("Estaciones disponibles para devolver:");
+                        for (i, est) in estaciones.iter().enumerate() {
+                            println!("{}. Estación #{} - {} libres - {}",
+                                i+1, est.estacion_id, est.slots_libres, est.addr_tcp);
+                        }
+                        print!("Seleccione estación (1-{}): ", estaciones.len());
                         io::stdout().flush().ok();
-                        let bici = match leer_linea().await {
+                        let sel = match leer_linea().await {
                             Some(s) => s,
                             None => break,
                         };
-                        let bici_id: u32 = bici.trim().parse().unwrap_or(0);
-                        print!("Ingrese slot_id (0-19): ");
+                        let idx: usize = sel.trim().parse::<usize>().unwrap_or(1).saturating_sub(1);
+                        let addr_tcp = match estaciones.get(idx) {
+                            Some(e) => e.addr_tcp.clone(),
+                            None => { println!("Opción inválida."); continue; }
+                        };
+                        let bici_id = if let Some((bici_id, _)) = prestamo {
+                            println!("Devolviendo bicicleta #{} (préstamo activo)", bici_id);
+                            bici_id
+                        } else {
+                            print!("Ingrese bici_id a devolver: ");
+                            io::stdout().flush().ok();
+                            let bici = match leer_linea().await {
+                                Some(s) => s,
+                                None => break,
+                            };
+                            bici.trim().parse().unwrap_or(0)
+                        };
+                        let max_slot = estaciones.first().map_or(19, |e| e.slots_libres + e.slots_ocupados - 1);
+                        print!("Ingrese slot_id (0-{}): ", max_slot);
                         io::stdout().flush().ok();
                         let slot = match leer_linea().await {
                             Some(s) => s,
@@ -324,7 +332,7 @@ impl Handler<GetPrestamoInfo> for AppUsuario {
     type Result = MessageResult<GetPrestamoInfo>;
 
     fn handle(&mut self, _msg: GetPrestamoInfo, _ctx: &mut Self::Context) -> Self::Result {
-        MessageResult(self.prestamo_activo.as_ref().map(|p| (p.bici_id, String::new())))
+        MessageResult(self.prestamo_activo.as_ref().map(|p| (p.bici_id, p.addr_tcp_origen.clone())))
     }
 }
 
@@ -385,7 +393,7 @@ impl Handler<MensajeRecibido> for AppUsuario {
                             self.prestamo_activo = Some(PrestamoActivo {
                                 bici_id,
                                 estacion_origen_id: 0,
-                                addr_tcp_origen: String::new(),
+                                addr_tcp_origen: resp.addr_tcp_estacion.clone().unwrap_or_default(),
                                 timestamp_inicio: timestamp_secs(),
                                 transaccion_id: resp.transaccion_id.unwrap_or_default(),
                             });
@@ -395,7 +403,6 @@ impl Handler<MensajeRecibido> for AppUsuario {
                             println!("Devolución exitosa. ¡Gracias!");
                         }
                     } else {
-                        self.prestamo_activo = None;
                         println!("Operación fallida: {}", resp.mensaje);
                     }
                 }

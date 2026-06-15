@@ -60,11 +60,13 @@ impl EstacionActor {
         coordinadores: Vec<String>,
         addr_banco: String,
     ) -> Self {
+        let mut estado_slots = vec![EstadoSlot::Libre; cant_slots as usize];
+        estado_slots[3] = EstadoSlot::Ocupado(100);
         Self {
             id,
             coordenadas: coordenadas_estacion,
             slots: Vec::new(),
-            estado_slots: vec![EstadoSlot::Libre; cant_slots as usize],
+            estado_slots,
             bicicletas_prestadas: HashMap::new(),
             addr_admin_red: None,
             bind_addr,
