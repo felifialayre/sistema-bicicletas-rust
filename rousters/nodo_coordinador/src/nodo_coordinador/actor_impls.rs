@@ -281,6 +281,11 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                     }
                     let gestor_log = self.gestor_log.clone();
                     let handler_clone = handler.clone();
+                    let entrada_replica = lib.nueva_entrada.clone();
+                    let handler_replica = self
+                        .id_replica
+                        .and_then(|rid| self.nodos_vecinos.get(&rid))
+                        .cloned();
                     actix::spawn(async move {
                         if let Some(addr) = gestor_log
                             && addr.send(ProcesarLiberacion {
@@ -291,6 +296,17 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                             }).await.is_ok() {
                                 info!("Coordinador: lock liberado por estación {} (op {})",
                                     lib.estacion_id, lib.operacion_id);
+                                if let Some(rh) = handler_replica {
+                                    if let Ok(rep_json) = serde_json::to_string(&ReplicarEntrada {
+                                        entrada: entrada_replica,
+                                    }) {
+                                        rh.do_send(EnviarMensaje {
+                                            tipo: "ReplicarEntrada".to_string(),
+                                            contenido: rep_json,
+                                            destino: String::new(),
+                                        });
+                                    }
+                                }
                                 let json = match serde_json::to_string(&LockLiberado {
                                     operacion_id: lib.operacion_id.clone(),
                                     exito: true,
@@ -308,6 +324,17 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                     lib.estacion_id, lib.operacion_id);
                             }
                     });
+                }
+            }
+            "ReplicarEntrada" => {
+                if let Ok(rep) = serde_json::from_str::<ReplicarEntrada>(&msg.contenido) {
+                    info!("Coordinador {}: réplica recibe entrada {} (op {})",
+                        self.id, rep.entrada.bici_id, rep.entrada.operacion_id);
+                    if let Some(ref gestor_log) = self.gestor_log {
+                        gestor_log.do_send(crate::gestor_log::ImportarEntradas {
+                            entradas: vec![rep.entrada],
+                        });
+                    }
                 }
             }
             "ConsultarDisponibilidadCercana" => {
@@ -413,7 +440,12 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
             }
             "Coordinador" => {
                 if let Ok(coord) = serde_json::from_str::<Coordinador>(&msg.contenido) {
-                    self.manejar_coordinador_recibido(coord.id_lider, coord.addr_tcp);
+                    self.manejar_coordinador_recibido(
+                        coord.id_lider,
+                        coord.addr_tcp,
+                        coord.id_replica,
+                        coord.addr_replica,
+                    );
                 }
             }
             otro => {
@@ -491,15 +523,6 @@ impl Handler<OkBully> for NodoCoordinador {
 
     fn handle(&mut self, _msg: OkBully, _ctx: &mut Self::Context) {
         self.handle_ok_bully();
-    }
-}
-
-/// Procesa el anuncio de un nuevo coordinador.
-impl Handler<Coordinador> for NodoCoordinador {
-    type Result = ();
-
-    fn handle(&mut self, msg: Coordinador, _ctx: &mut Self::Context) {
-        self.handle_coordinador(msg.id_lider, msg.addr_tcp);
     }
 }
 

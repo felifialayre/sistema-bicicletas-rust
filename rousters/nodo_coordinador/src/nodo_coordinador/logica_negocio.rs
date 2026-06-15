@@ -100,10 +100,23 @@ impl NodoCoordinador {
         self.en_eleccion = false;
         self.esperando_oks.clear();
 
+        // designación de réplica (2ndo mayor ID)
+        self.id_replica = self.nodos_vecinos.keys().max().copied();
+        self.addr_replica = self.id_replica.and_then(|rid| {
+            // busco addr de la réplica entre los vecinos
+            self.vecinos.iter().find(|(nid, _)| *nid == rid).map(|(_, addr)| addr.clone())
+        });
+        match self.id_replica {
+            Some(rid) => info!("Nodo {}: réplica designada -> nodo {}", self.id, rid),
+            None => info!("Nodo {}: sin vecinos, sin réplica", self.id),
+        }
+
         // Broadcast Coordinador a todos los vecinos
         let payload = match serde_json::to_string(&Coordinador {
             id_lider: self.id,
             addr_tcp: self.bind_addr.clone(),
+            id_replica: self.id_replica,
+            addr_replica: self.addr_replica.clone(),
         }) {
             Ok(s) => s,
             Err(_) => String::new(),
@@ -125,10 +138,21 @@ impl NodoCoordinador {
         self.recuperar_estado_global(ctx);
     }
 
-    pub(crate) fn manejar_coordinador_recibido(&mut self, id_lider: u32, addr_tcp: String) {
-        info!("Nodo {}: nuevo coordinador es nodo {} en {}", self.id, id_lider, addr_tcp);
+    pub(crate) fn manejar_coordinador_recibido(
+        &mut self,
+        id_lider: u32,
+        addr_tcp: String,
+        id_replica: Option<u32>,
+        addr_replica: Option<String>,
+    ) {
+        info!(
+            "Nodo {}: nuevo coordinador es nodo {} en {} (réplica: {:?})",
+            self.id, id_lider, addr_tcp, id_replica
+        );
         self.id_lider = Some(id_lider);
         self.addr_lider = Some(addr_tcp.clone());
+        self.id_replica = id_replica;
+        self.addr_replica = addr_replica;
         self.rol = if id_lider == self.id {
             RolNodo::Lider
         } else {

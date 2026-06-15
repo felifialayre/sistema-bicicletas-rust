@@ -107,6 +107,12 @@ pub struct LockLiberado {
 
 #[derive(Message, Serialize, Deserialize)]
 #[rtype(result = "()")]
+pub struct ReplicarEntrada {
+    pub entrada: EntradaLog,
+}
+
+#[derive(Message, Serialize, Deserialize)]
+#[rtype(result = "()")]
 pub struct ResultadoOperacionLog {
     pub operacion_id: u32,
     pub exito: bool,
@@ -208,6 +214,9 @@ pub struct OkBully;
 pub struct Coordinador {
     pub id_lider: u32,
     pub addr_tcp: String,
+    /// Nodo réplica designado por el líder (mayor ID vecino vivo). `None` si no hay vecinos.
+    pub id_replica: Option<u32>,
+    pub addr_replica: Option<String>,
 }
 
 #[derive(Message, Serialize, Deserialize)]

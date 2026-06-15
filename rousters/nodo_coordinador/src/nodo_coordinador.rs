@@ -56,6 +56,10 @@ pub struct NodoCoordinador {
     pub(crate) id_lider: Option<u32>,
     /// Dirección TCP del líder actual.
     pub(crate) addr_lider: Option<String>,
+    /// ID del nodo réplica designado por el líder (mayor ID vecino vivo).
+    pub(crate) id_replica: Option<u32>,
+    /// Dirección TCP del nodo réplica designado.
+    pub(crate) addr_replica: Option<String>,
     /// Dirección del sub-actor `GestorLog`.
     pub(crate) gestor_log: Option<Addr<GestorLog>>,
     /// Dirección del sub-actor `GestorRegistro`.
@@ -105,6 +109,8 @@ impl NodoCoordinador {
             rol: RolNodo::Normal,
             id_lider: Some(max_id),
             addr_lider: Some(max_addr),
+            id_replica: None,
+            addr_replica: None,
             gestor_log: None,
             gestor_registro: None,
             gestor_consultas_app: None,

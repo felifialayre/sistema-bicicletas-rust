@@ -9,12 +9,6 @@ impl NodoCoordinador {
         self.en_eleccion = false;
     }
 
-    /// Procesa el anuncio de un nuevo coordinador.
-    pub(crate) fn handle_coordinador(&mut self, id_lider: u32, addr_tcp: String) {
-        info!("Nodo {}: nuevo líder es {}", self.id, id_lider);
-        self.manejar_coordinador_recibido(id_lider, addr_tcp);
-    }
-
     /// Responde quién es el líder actual del clúster.
     pub(crate) fn handle_quien_es_lider(&self) -> InfoLider {
         InfoLider {
