@@ -1,5 +1,5 @@
 use actix::{AsyncContext, Context};
-use common::{Coordinador, Eleccion, EntradaLog, OkBully, RolNodo};
+use common::{Coordinador, Eleccion, EntradaLog, RolNodo};
 use log::{info, warn};
 use network::{CommunicationHandler, EnviarMensaje};
 use std::time::Duration;
@@ -47,7 +47,7 @@ impl NodoCoordinador {
         }
 
         // Timeout de elección: si no recibimos Ok en T segundos, somos líder
-        let addr = ctx.address();
+        let _addr = ctx.address();
         ctx.run_later(TIMEOUT_ELECCION, move |act, _ctx| {
             if act.en_eleccion && !act.esperando_oks.is_empty() {
                 info!("Nodo {}: timeout de elección, {} nodos no respondieron. Me proclamo líder.",

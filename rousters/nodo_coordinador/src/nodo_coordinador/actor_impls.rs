@@ -120,8 +120,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                     let handler_clone2 = handler.clone();
                     let coords = reg.coordenadas.clone();
                     actix::spawn(async move {
-                        if let Some(ref addr) = gestor_reg {
-                            if let Ok(resp) = addr.send(ConsultarDisponibilidadCercana {
+                        if let Some(ref addr) = gestor_reg
+                            && let Ok(resp) = addr.send(ConsultarDisponibilidadCercana {
                                 usuario_id: 0,
                                 coordenadas: coords,
                                 radio_km: 10.0,
@@ -139,13 +139,12 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                     destino: String::new(),
                                 });
                             }
-                        }
                     });
                 }
             }
             "NotificarEstadoEstacion" => {
-                if let Ok(est) = serde_json::from_str::<NotificarEstadoEstacion>(&msg.contenido) {
-                    if let Some(ref addr) = self.gestor_registro {
+                if let Ok(est) = serde_json::from_str::<NotificarEstadoEstacion>(&msg.contenido)
+                    && let Some(ref addr) = self.gestor_registro {
                         addr.do_send(ActualizarEstado {
                             estacion_id: est.estacion_id,
                             slots_libres: est.slots_libres,
@@ -153,7 +152,6 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                             timestamp: est.timestamp,
                         });
                     }
-                }
             }
             "PedirLockLog" => {
                 if let Ok(lock) = serde_json::from_str::<PedirLockLog>(&msg.contenido) {
@@ -229,27 +227,23 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                     let gestor_log = self.gestor_log.clone();
                     let handler_clone = handler.clone();
                     actix::spawn(async move {
-                        if let Some(addr) = gestor_log {
-                            match addr.send(ProcesarLiberacion {
+                        if let Some(addr) = gestor_log
+                            && addr.send(ProcesarLiberacion {
                                 estacion_id: lib.estacion_id,
                                 operacion_id: lib.operacion_id.clone(),
                                 estado_actualizado: lib.estado_actualizado,
                                 nueva_entrada: lib.nueva_entrada,
-                            }).await {
-                                Ok(_) => {
-                                    let json = serde_json::to_string(&LockLiberado {
-                                        operacion_id: lib.operacion_id.clone(),
-                                        exito: true,
-                                    }).unwrap_or_default();
-                                    handler_clone.do_send(EnviarMensaje {
-                                        tipo: "LockLiberado".to_string(),
-                                        contenido: json,
-                                        destino: String::new(),
-                                    });
-                                }
-                                Err(_) => {}
+                            }).await.is_ok() {
+                                let json = serde_json::to_string(&LockLiberado {
+                                    operacion_id: lib.operacion_id.clone(),
+                                    exito: true,
+                                }).unwrap_or_default();
+                                handler_clone.do_send(EnviarMensaje {
+                                    tipo: "LockLiberado".to_string(),
+                                    contenido: json,
+                                    destino: String::new(),
+                                });
                             }
-                        }
                     });
                 }
             }
@@ -268,19 +262,16 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                     let gestor = self.gestor_consultas_app.clone();
                     let handler_clone = handler.clone();
                     actix::spawn(async move {
-                        match gestor {
-                            Some(addr) => {
-                                let res = addr.send(consulta).await.unwrap_or_else(|_| {
-                                    RespuestaDisponibilidadCercana { estaciones: Vec::new() }
-                                });
-                                let json = serde_json::to_string(&res).unwrap_or_default();
-                                handler_clone.do_send(EnviarMensaje {
-                                    tipo: "RespuestaDisponibilidadCercana".to_string(),
-                                    contenido: json,
-                                    destino: String::new(),
-                                });
-                            }
-                            None => {}
+                        if let Some(addr) = gestor {
+                            let res = addr.send(consulta).await.unwrap_or_else(|_| {
+                                RespuestaDisponibilidadCercana { estaciones: Vec::new() }
+                            });
+                            let json = serde_json::to_string(&res).unwrap_or_default();
+                            handler_clone.do_send(EnviarMensaje {
+                                tipo: "RespuestaDisponibilidadCercana".to_string(),
+                                contenido: json,
+                                destino: String::new(),
+                            });
                         }
                     });
                 }
