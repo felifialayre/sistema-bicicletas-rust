@@ -1,11 +1,6 @@
 #![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
-use common::{
-    CobroPendiente, EntradaLog, EstadoBici, LockLiberado,
-    OperacionPendiente, PedirLockLog, LiberarLockLog, RespuestaLockLog,
-    PreautorizarPago, CobrarPago,
-    timestamp_secs,
-};
+use common::{CobroPendiente, EntradaLog, EstadoBici, LockLiberado, OperacionPendiente, PedirLockLog, LiberarLockLog, RespuestaLockLog, PreautorizarPago, CobrarPago, RespuestaPago, timestamp_secs, TipoEvento};
 use log::{info, warn};
 use network::{conectar, EnviarMensaje, MensajeRecibido, CommunicationHandler, ErrorConexion};
 use std::collections::{HashMap, VecDeque};
@@ -54,6 +49,48 @@ pub struct SolicitarDevolucionCompleto {
     pub transaccion_id: String,
 }
 
+/// Operación local a la espera de la confirmación del banco.
+/// El discriminante nos dice qué `EntradaLog` construir cuando  llega `RespuestaPago`.
+enum OperacionEnCurso {
+    Alquiler(SolicitarAlquilerCompleto),
+    Devolucion(SolicitarDevolucionCompleto),
+}
+
+impl OperacionEnCurso {
+    fn bici_id(&self) -> u32 {
+        match self {
+            OperacionEnCurso::Alquiler(m) => m.bici_id,
+            OperacionEnCurso::Devolucion(m) => m.bici_id,
+        }
+    }
+
+    fn a_entrada(&self, estacion_id: u32) -> EntradaLog {
+    match self {
+        OperacionEnCurso::Alquiler(m) => EntradaLog {
+            operacion_id: format!("alquiler-{}-{}", m.bici_id,
+                                  m.transaccion_id),
+            tipo: TipoEvento::Alquiler,
+            bici_id: m.bici_id,
+            usuario_id: m.usuario_id,
+            estacion_id,
+            timestamp: timestamp_secs(),
+            monto: Some(m.monto_preautorizado),
+        },
+        OperacionEnCurso::Devolucion(m) => EntradaLog {
+            operacion_id: format!("devolucion-{}-{}",
+                                  m.bici_id, m.transaccion_id),
+            tipo: TipoEvento::Devolucion,
+            bici_id: m.bici_id,
+            usuario_id: m.usuario_id,
+            estacion_id,
+            timestamp: timestamp_secs(),
+            monto: Some(0.0),
+        },
+    }
+}
+}
+
+
 /// Actor interno de la estación que gestiona toda comunicación externa.
 pub struct AdministradorRed {
     #[allow(dead_code)]
@@ -65,17 +102,19 @@ pub struct AdministradorRed {
     pub(crate) mensajes_pendientes_lider: VecDeque<(String, String)>,
     pub(crate) conectado_coordinador: bool,
     pub(crate) conectado_banco: bool,
+    pub id_estacion: u32,
     handler_coordinador: Option<Addr<CommunicationHandler>>,
     handler_banco: Option<Addr<CommunicationHandler>>,
-    pendiente_alquiler: Option<SolicitarAlquilerCompleto>,
+    pendiente_pago: Option<OperacionEnCurso>,
 }
 
 impl AdministradorRed {
-    pub fn new(addr_estacion: Addr<EstacionActor>, addr_banco: String) -> Self {
+    pub fn new(addr_estacion: Addr<EstacionActor>, addr_banco: String, id_estacion: u32) -> Self {
         Self {
             addr_estacion,
             addr_lider: None,
             addr_banco,
+            id_estacion,
             cola_pendientes: VecDeque::new(),
             cola_cobros: VecDeque::new(),
             mensajes_pendientes_lider: VecDeque::new(),
@@ -83,7 +122,7 @@ impl AdministradorRed {
             conectado_banco: false,
             handler_coordinador: None,
             handler_banco: None,
-            pendiente_alquiler: None,
+            pendiente_pago: None,
         }
     }
 
@@ -208,17 +247,31 @@ impl Handler<MensajeRecibido> for AdministradorRed {
         match msg.tipo_mensaje.as_str() {
             "RespuestaPago" => {
                 info!("AdministradorRed: recibida RespuestaPago");
-                if let Some(pendiente) = self.pendiente_alquiler.take() {
-                    // Preautorización exitosa, ahora pedir lock
-                    let operacion_id = format!("alquiler-{}-{}", pendiente.bici_id, pendiente.transaccion_id);
-                    self.enviar_al_coordinador("PedirLockLog", match serde_json::to_string(&PedirLockLog {
-                        estacion_id: 0,
-                        operacion_id,
-                    }) {
-                        Ok(s) => s,
-                        Err(_) => String::new(),
-                    });
+                let resp = match serde_json::from_str::<RespuestaPago>(&msg.contenido) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        warn!("AdministradorRed: RespuestaPago inválida: {}", e);
+                        return;
+                    }
+                };
+                let operacion = match self.pendiente_pago.take() {
+                    Some(op) => op,
+                    None => {
+                        warn!("AdministradorRed: RespuestaPago sin operación pendiente");
+                        return;
+                    }
+                };
+                if !resp.exito {
+                    warn!("AdministradorRed: pago rechazado ({}), abortando bici {}",
+                        resp.mensaje, operacion.bici_id());
+                    return;
                 }
+                self.cola_pendientes.push_back(OperacionPendiente {
+                    operacion_id: 0,
+                    nueva_entrada: operacion.a_entrada(self.id_estacion),
+                    reintentos: 0,
+                });
+                self.procesar_cola_pendientes();
             }
             "RespuestaLockLog" => {
                 if let Ok(resp) = serde_json::from_str::<RespuestaLockLog>(&msg.contenido) {
@@ -271,19 +324,20 @@ impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
 
     fn handle(&mut self, msg: SolicitarAlquilerCompleto, _ctx: &mut Self::Context) {
         info!("AdministradorRed: iniciando flujo de alquiler para bici {}", msg.bici_id);
-        // 1. Preautorizar pago
-        self.pendiente_alquiler = Some(msg.clone());
+        // 1. Preautorizar pago (serializamos antes de mover `msg` al pendiente)
         let json = match serde_json::to_string(&PreautorizarPago {
             transaccion_id: 0,
             usuario_id: msg.usuario_id,
             bici_id: msg.bici_id,
-            estacion_origen_id: 0,
+            estacion_origen_id: self.id_estacion,
             monto: msg.monto_preautorizado,
         }) {
             Ok(s) => s,
             Err(_) => String::new(),
         };
         self.enviar_al_banco("PreautorizarPago", json);
+        // 2. Recordar la operación hasta que el banco confirme el pago
+        self.pendiente_pago = Some(OperacionEnCurso::Alquiler(msg));
     }
 }
 
@@ -295,13 +349,14 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
         let json = match serde_json::to_string(&CobrarPago {
             transaccion_id: 0,
             monto_final: 0.0,
-            estacion_destino_id: 0,
+            estacion_destino_id: self.id_estacion,
             timestamp_devolucion: timestamp_secs(),
         }) {
             Ok(s) => s,
             Err(_) => String::new(),
         };
         self.enviar_al_banco("CobrarPago", json);
+        self.pendiente_pago = Some(OperacionEnCurso::Devolucion(msg));
     }
 }
 
@@ -324,7 +379,7 @@ impl AdministradorRed {
                 handler.do_send(EnviarMensaje {
                     tipo: "PedirLockLog".to_string(),
                     contenido: match serde_json::to_string(&PedirLockLog {
-                        estacion_id: 0,
+                        estacion_id: self.id_estacion,
                         operacion_id: op_id.clone(),
                     }) {
                         Ok(s) => s,
@@ -360,7 +415,7 @@ impl AdministradorRed {
             info!("AdministradorRed: lock otorgado para operación {}", msg.operacion_id);
             if let Some(op) = self.cola_pendientes.pop_front() {
                 self.enviar_al_coordinador("LiberarLockLog", match serde_json::to_string(&LiberarLockLog {
-                    estacion_id: 0,
+                    estacion_id: self.id_estacion,
                     operacion_id: msg.operacion_id.clone(),
                     estado_actualizado: msg.estado_actual.clone(),
                     nueva_entrada: op.nueva_entrada,

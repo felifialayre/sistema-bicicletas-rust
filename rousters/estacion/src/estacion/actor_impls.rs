@@ -31,7 +31,7 @@ impl Actor for EstacionActor {
         info!("Estación {}: {} slots creados", self.id, self.slots.len());
 
         // 2. Crear y arrancar AdministradorRed
-        let admin_red = AdministradorRed::new(ctx.address(), self.addr_procesador_pagos.clone()).start();
+        let admin_red = AdministradorRed::new(ctx.address(), self.addr_procesador_pagos.clone(), self.id).start();
         self.addr_admin_red = Some(admin_red);
         info!("Estación {}: AdministradorRed iniciado", self.id);
 
@@ -130,7 +130,7 @@ impl Handler<MensajeRecibido> for EstacionActor {
                                 usuario_id: req.usuario_id,
                                 bici_id: req.bici_id,
                                 slot_id: req.slot_id,
-                                transaccion_id: String::new(),
+                                transaccion_id: res.transaccion_id.clone().unwrap_or_default(),
                             });
                         }
                         // Notificar estado actualizado al coordinador

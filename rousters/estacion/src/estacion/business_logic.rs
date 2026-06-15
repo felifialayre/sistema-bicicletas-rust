@@ -108,6 +108,11 @@ impl EstacionActor {
             },
             EstadoSlot::Libre => {
                 self.estado_slots[idx] = EstadoSlot::Ocupado(bici_id);
+                let transaccion_id = self
+                    .bicicletas_prestadas
+                    .get(&bici_id)
+                    .map(|p| p.transaccion_id.clone())
+                    .unwrap_or_else(|| format!("{}-{}-{}", usuario_id, bici_id, timestamp_secs()));
                 self.bicicletas_prestadas.remove(&bici_id);
                 info!(
                     "Estación {}: bici {} devuelta por usuario {} en slot {}",
@@ -117,7 +122,7 @@ impl EstacionActor {
                     exito: true,
                     mensaje: "Devolución exitosa".to_string(),
                     bici_id: None,
-                    transaccion_id: None,
+                    transaccion_id: Some(transaccion_id),
                     monto: Some(0.0),
                     addr_tcp_estacion: None,
                 }
