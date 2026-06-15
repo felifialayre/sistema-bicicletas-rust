@@ -8,12 +8,16 @@ mod actor_impls;
 mod business_logic;
 mod message_handlers;
 
-use actix::Addr;
+use actix::{Addr, Message};
 use common::{Coordenadas, EstadoSlot, InfoPrestamo};
 use std::collections::HashMap;
 
 use crate::administrador_red::AdministradorRed;
 use crate::slot_actor::SlotActor;
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct MostrarEstado;
 
 /// Actor principal de la estación física.
 ///
@@ -60,12 +64,11 @@ impl EstacionActor {
         coordinadores: Vec<String>,
         addr_banco: String,
     ) -> Self {
-        let mut estado_slots = vec![EstadoSlot::Libre; cant_slots as usize];
+        let mut estado_slots = Vec::with_capacity(cant_slots as usize);
         let base = id * 100;
-        if cant_slots > 0 { estado_slots[0] = EstadoSlot::Ocupado(base); }
-        if cant_slots > 3 { estado_slots[3] = EstadoSlot::Ocupado(base + 1); }
-        if cant_slots > 5 { estado_slots[5] = EstadoSlot::Ocupado(base + 2); }
-        if cant_slots > 7 { estado_slots[7] = EstadoSlot::Ocupado(base + 3); }
+        for i in 0..cant_slots {
+            estado_slots.push(EstadoSlot::Ocupado(base + i));
+        }
         Self {
             id,
             coordenadas: coordenadas_estacion,

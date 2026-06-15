@@ -39,6 +39,7 @@ impl ProcesadorPagos {
 
     fn handle_preautorizar(&mut self, msg: PreautorizarPago) -> RespuestaPago {
         if self.transacciones.contains_key(&msg.transaccion_id.to_string()) {
+            info!("Banco: transacción {} ya preautorizada", msg.transaccion_id);
             return RespuestaPago {
                 transaccion_id: msg.transaccion_id.to_string(),
                 exito: true,
@@ -65,6 +66,8 @@ impl ProcesadorPagos {
                 timestamp_cobro: None,
             },
         );
+        info!("Banco: transacción {} preautorizada (bici {}, usuario {})",
+            msg.transaccion_id, msg.bici_id, msg.usuario_id);
         RespuestaPago {
             transaccion_id: msg.transaccion_id.to_string(),
             exito: true,
@@ -76,16 +79,22 @@ impl ProcesadorPagos {
         let tid = msg.transaccion_id.to_string();
         match self.transacciones.get_mut(&tid) {
             Some(tx) => match tx.estado {
-                EstadoTransaccion::Cobrada => RespuestaPago {
-                    transaccion_id: tid,
-                    exito: true,
-                    mensaje: "Transacción ya cobrada".to_string(),
-                },
-                EstadoTransaccion::Cancelada => RespuestaPago {
-                    transaccion_id: tid,
-                    exito: false,
-                    mensaje: "Transacción cancelada".to_string(),
-                },
+                EstadoTransaccion::Cobrada => {
+                    info!("Banco: transacción {} ya cobrada", tid);
+                    RespuestaPago {
+                        transaccion_id: tid,
+                        exito: true,
+                        mensaje: "Transacción ya cobrada".to_string(),
+                    }
+                }
+                EstadoTransaccion::Cancelada => {
+                    info!("Banco: transacción {} cancelada, no se puede cobrar", tid);
+                    RespuestaPago {
+                        transaccion_id: tid,
+                        exito: false,
+                        mensaje: "Transacción cancelada".to_string(),
+                    }
+                }
                 EstadoTransaccion::Preautorizada => {
                     let ahora = timestamp_secs();
                     if ahora == 0 {
@@ -96,6 +105,7 @@ impl ProcesadorPagos {
                     tx.estado = EstadoTransaccion::Cobrada;
                     tx.monto_cobrado = Some(msg.monto_final);
                     tx.timestamp_cobro = Some(ahora);
+                    info!("Banco: transacción {} cobrada (monto {})", tid, msg.monto_final);
                     RespuestaPago {
                         transaccion_id: tid,
                         exito: true,
@@ -103,11 +113,14 @@ impl ProcesadorPagos {
                     }
                 }
             },
-            None => RespuestaPago {
-                transaccion_id: tid,
-                exito: false,
-                mensaje: "Transacción no encontrada".to_string(),
-            },
+            None => {
+                info!("Banco: transacción {} no encontrada para cobro", tid);
+                RespuestaPago {
+                    transaccion_id: tid,
+                    exito: false,
+                    mensaje: "Transacción no encontrada".to_string(),
+                }
+            }
         }
     }
 

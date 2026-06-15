@@ -9,9 +9,10 @@ use common::{
 use network::{conectar, Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRecibido};
 use std::time::Duration;
 
-use super::EstacionActor;
+use super::{EstacionActor, MostrarEstado};
 use crate::administrador_red::{
-    AdministradorRed, ConectarCoordinador, EnviarAlLider, SolicitarAlquilerCompleto, SolicitarDevolucionCompleto,
+    AdministradorRed, ConectarCoordinador, EnviarAlLider, MostrarEstadoRed,
+    SolicitarAlquilerCompleto, SolicitarDevolucionCompleto, ToggleConexion,
 };
 use crate::slot_actor::SlotActor;
 
@@ -113,6 +114,7 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         Ok(s) => s,
                         Err(_) => String::new(),
                     };
+                    info!("Estación {}: respondiendo alquiler slot {} → éxito={}", self.id, req.slot_id, res.exito);
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaOperacion".to_string(),
                         contenido: json,
@@ -140,6 +142,7 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         Ok(s) => s,
                         Err(_) => String::new(),
                     };
+                    info!("Estación {}: respondiendo devolución bici {} → éxito={}", self.id, req.bici_id, res.exito);
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaOperacion".to_string(),
                         contenido: json,
@@ -324,6 +327,41 @@ impl Handler<ResultadoOperacionLog> for EstacionActor {
 
     fn handle(&mut self, msg: ResultadoOperacionLog, _ctx: &mut Self::Context) {
         self.handle_resultado_operacion_log(msg.operacion_id, msg.exito);
+    }
+}
+
+impl Handler<MostrarEstado> for EstacionActor {
+    type Result = ();
+
+    fn handle(&mut self, _msg: MostrarEstado, _ctx: &mut Self::Context) {
+        let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count();
+        let ocupados = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Ocupado(_))).count();
+        info!("============================================");
+        info!("  ESTACION {} — ESTADO", self.id);
+        info!("  Slots: {} libres, {} ocupados", libres, ocupados);
+        info!("  Bicicletas prestadas: {}", self.bicicletas_prestadas.len());
+        info!("  Bind addr: {}", self.bind_addr);
+        info!("============================================");
+    }
+}
+
+impl Handler<ToggleConexion> for EstacionActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: ToggleConexion, _ctx: &mut Self::Context) {
+        if let Some(ref admin) = self.addr_admin_red {
+            admin.do_send(msg);
+        }
+    }
+}
+
+impl Handler<MostrarEstadoRed> for EstacionActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: MostrarEstadoRed, _ctx: &mut Self::Context) {
+        if let Some(ref admin) = self.addr_admin_red {
+            admin.do_send(msg);
+        }
     }
 }
 

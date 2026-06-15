@@ -2,6 +2,7 @@ use actix::{Actor, Context, Handler, Message, MessageResult};
 use common::{
     timestamp_secs, EntradaLog, EstadoBici, EstadoBicicleta, LockHolder, TipoEvento,
 };
+use log::info;
 use std::collections::{HashMap, VecDeque};
 
 use crate::persistencia::Persistencia;
@@ -151,9 +152,11 @@ impl Handler<OtorgarLock> for GestorLog {
 
     fn handle(&mut self, msg: OtorgarLock, _: &mut Context<Self>) -> Self::Result {
         if self.lock_holder.is_some() {
+            info!("GestorLog: lock ocupado, encolando estación {} (op {})", msg.estacion_id, msg.operacion_id);
             self.cola_espera.push_back((msg.estacion_id, msg.operacion_id));
             MessageResult(ResultadoOtorgar::Encolado)
         } else {
+            info!("GestorLog: lock otorgado a estación {} (op {})", msg.estacion_id, msg.operacion_id);
             MessageResult(ResultadoOtorgar::Otorgado(self.otorgar_a(msg.estacion_id, msg.operacion_id)))
         }
     }
@@ -175,15 +178,19 @@ impl Handler<ProcesarLiberacion> for GestorLog {
             log::error!("Error persistiendo entrada: {}", e);
         }
 
-        self.log_operaciones.push(msg.nueva_entrada);
+        self.log_operaciones.push(msg.nueva_entrada.clone());
+        info!("GestorLog: lock liberado por estación {} (op {}), evento {:?}, bici {}",
+            msg.estacion_id, msg.operacion_id, msg.nueva_entrada.tipo, msg.nueva_entrada.bici_id);
 
         match self.cola_espera.pop_front(){
             None => {
                 self.lock_holder = None;
+                info!("GestorLog: cola vacía, lock libre");
                 MessageResult(ResultadoLiberacion::Liberado(None))
             }
             Some((estacion_id, operacion_id)) => {
                 let snapshot = self.otorgar_a(estacion_id, operacion_id.clone());
+                info!("GestorLog: otorgando lock al siguiente en cola: estación {} (op {})", estacion_id, operacion_id);
                 MessageResult(ResultadoLiberacion::Liberado(Some((estacion_id, snapshot))))
             }
         }

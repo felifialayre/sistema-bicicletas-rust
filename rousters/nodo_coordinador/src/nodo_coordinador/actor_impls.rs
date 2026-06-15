@@ -180,6 +180,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                 }
                 if let Ok(est) = serde_json::from_str::<NotificarEstadoEstacion>(&msg.contenido)
                     && let Some(ref addr) = self.gestor_registro {
+                        info!("Coordinador: actualizando caché de estación {} ({} libres, {} ocupados)",
+                            est.estacion_id, est.slots_libres, est.slots_ocupados);
                         addr.do_send(ActualizarEstado {
                             estacion_id: est.estacion_id,
                             slots_libres: est.slots_libres,
@@ -216,6 +218,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                     operacion_id: lock.operacion_id.clone(),
                                 }).await {
                                     Ok(ResultadoOtorgar::Otorgado(estado)) => {
+                                        info!("Coordinador: otorgando lock a estación {} (op {})",
+                                            lock.estacion_id, lock.operacion_id);
                                         let json = match serde_json::to_string(&RespuestaLockLog {
                                             operacion_id: lock.operacion_id,
                                             otorgado: true,
@@ -231,6 +235,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                         });
                                     }
                                     _ => {
+                                        info!("Coordinador: lock encolado para estación {} (op {})",
+                                            lock.estacion_id, lock.operacion_id);
                                         let json = match serde_json::to_string(&RespuestaLockLog {
                                             operacion_id: lock.operacion_id,
                                             otorgado: false,
@@ -248,6 +254,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                 }
                             }
                             None => {
+                                info!("Coordinador: no hay GestorLog, denegando lock a estación {} (op {})",
+                                    lock.estacion_id, lock.operacion_id);
                                 let json = match serde_json::to_string(&RespuestaLockLog {
                                     operacion_id: lock.operacion_id,
                                     otorgado: false,
@@ -281,6 +289,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                 estado_actualizado: lib.estado_actualizado,
                                 nueva_entrada: lib.nueva_entrada,
                             }).await.is_ok() {
+                                info!("Coordinador: lock liberado por estación {} (op {})",
+                                    lib.estacion_id, lib.operacion_id);
                                 let json = match serde_json::to_string(&LockLiberado {
                                     operacion_id: lib.operacion_id.clone(),
                                     exito: true,
@@ -293,6 +303,9 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                     contenido: json,
                                     destino: String::new(),
                                 });
+                            } else {
+                                info!("Coordinador: fallo al liberar lock de estación {} (op {})",
+                                    lib.estacion_id, lib.operacion_id);
                             }
                     });
                 }

@@ -4,29 +4,31 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-if [ $# -lt 5 ]; then
-    echo "Uso: $0 <id> <slots> <bind_addr> <lat> <lng> <coords_list> <banco_addr>"
+if [ $# -ge 5 ]; then
+    # Modo no interactivo: recibe todo por argumentos
+    ID="$1"
+    SLOTS="$2"
+    BIND_ADDR="$3"
+    LAT="$4"
+    LNG="$5"
+    COORDS_LIST="${6:-127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003}"
+    BANCO_ADDR="${7:-127.0.0.1:6000}"
+else
+    # Modo interactivo: preguntar todo
+    echo "=== Configuracion interactiva de Estacion ==="
     echo ""
-    echo "  <id>           identificador de la estación (ej: 1)"
-    echo "  <slots>        cantidad de slots (ej: 10)"
-    echo "  <bind_addr>    dirección TCP (ej: 127.0.0.1:7001)"
-    echo "  <lat>          latitud (ej: -34.6037)"
-    echo "  <lng>          longitud (ej: -58.3816)"
-    echo "  <coords_list>  lista de coordinadores separada por comas (ej: \"127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003\")"
-    echo "  <banco_addr>   dirección del ProcesadorPagos (ej: 127.0.0.1:6000)"
+
+    read -r -p "ID de estacion: " ID
+    read -r -p "Cantidad de slots (ej: 10): " SLOTS
+    read -r -p "Direccion TCP de escucha (ej: 127.0.0.1:7001): " BIND_ADDR
+    read -r -p "Latitud (ej: 0.01): " LAT
+    read -r -p "Longitud (ej: 0.01): " LNG
+    COORDS_LIST="127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003"
+    BANCO_ADDR="127.0.0.1:6000"
     echo ""
-    echo "Ejemplo:"
-    echo "  $0 1 10 127.0.0.1:7001 -34.6037 -58.3816 \"127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003\" 127.0.0.1:6000"
-    exit 1
+    echo "(Usando defaults: coordinadores=$COORDS_LIST, banco=$BANCO_ADDR)"
 fi
 
-ID="$1"
-SLOTS="$2"
-BIND_ADDR="$3"
-LAT="$4"
-LNG="$5"
-COORDS_LIST="$6"
-BANCO_ADDR="${7:-127.0.0.1:6000}"
-
 echo "[estacion $ID] Iniciando Estacion $ID en $BIND_ADDR (coords: $LAT, $LNG, slots: $SLOTS)..."
+echo "[estacion $ID] Menu interactivo disponible luego del inicio."
 RUST_LOG=info ./target/release/estacion "$ID" "$SLOTS" "$BIND_ADDR" "$LAT" "$LNG" "$COORDS_LIST" "$BANCO_ADDR"

@@ -1,5 +1,6 @@
 use actix::{Actor, Context, Handler, Message, MessageResult};
 use common::{ConsultarDisponibilidadCercana, Coordenadas, EstadoSlotsEstacion, InfoEstacionDisponibilidad, InfoEstacionRegistrada, RespuestaDisponibilidadCercana};
+use log::info;
 use std::collections::HashMap;
 
 /// Solicitud para registrar una estación en el coordinador.
@@ -115,6 +116,7 @@ impl Handler<RegistrarEstacion> for GestorRegistro {
     type Result = ();
 
     fn handle(&mut self, msg: RegistrarEstacion, _ctx: &mut Self::Context) {
+        info!("GestorRegistro: registrando estación {} en {:?}", msg.estacion_id, msg.coordenadas);
         self.estaciones_registradas.insert(
             msg.estacion_id,
             InfoEstacionRegistrada {
@@ -131,6 +133,8 @@ impl Handler<ActualizarEstado> for GestorRegistro {
     type Result = ();
 
     fn handle(&mut self, msg: ActualizarEstado, _ctx: &mut Self::Context) {
+        info!("GestorRegistro: actualizando caché estación {}: {} libres, {} ocupados",
+            msg.estacion_id, msg.slots_libres, msg.slots_ocupados);
         self.cache_estado_estaciones.insert(
             msg.estacion_id,
             EstadoSlotsEstacion {
