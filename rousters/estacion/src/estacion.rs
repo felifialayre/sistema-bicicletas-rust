@@ -61,7 +61,11 @@ impl EstacionActor {
         addr_banco: String,
     ) -> Self {
         let mut estado_slots = vec![EstadoSlot::Libre; cant_slots as usize];
-        estado_slots[3] = EstadoSlot::Ocupado(100);
+        let base = id * 100;
+        if cant_slots > 0 { estado_slots[0] = EstadoSlot::Ocupado(base); }
+        if cant_slots > 3 { estado_slots[3] = EstadoSlot::Ocupado(base + 1); }
+        if cant_slots > 5 { estado_slots[5] = EstadoSlot::Ocupado(base + 2); }
+        if cant_slots > 7 { estado_slots[7] = EstadoSlot::Ocupado(base + 3); }
         Self {
             id,
             coordenadas: coordenadas_estacion,

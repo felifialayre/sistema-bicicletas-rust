@@ -1,3 +1,4 @@
+#![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 use common::{
     CobroPendiente, EntradaLog, EstadoBici, LockLiberado,
@@ -30,6 +31,7 @@ pub struct ConectarCoordinador {
 pub struct SolicitarAlquilerCompleto {
     pub usuario_id: u32,
     pub bici_id: u32,
+    #[allow(dead_code)]
     pub slot_id: u32,
     pub transaccion_id: String,
     pub monto_preautorizado: f64,
@@ -44,6 +46,7 @@ pub struct EnviarAlLider {
 
 #[derive(Message)]
 #[rtype(result = "()")]
+#[allow(dead_code)]
 pub struct SolicitarDevolucionCompleto {
     pub usuario_id: u32,
     pub bici_id: u32,
@@ -53,6 +56,7 @@ pub struct SolicitarDevolucionCompleto {
 
 /// Actor interno de la estación que gestiona toda comunicación externa.
 pub struct AdministradorRed {
+    #[allow(dead_code)]
     pub(crate) addr_estacion: Addr<EstacionActor>,
     pub(crate) addr_lider: Option<String>,
     pub(crate) addr_banco: String,
@@ -207,10 +211,13 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                 if let Some(pendiente) = self.pendiente_alquiler.take() {
                     // Preautorización exitosa, ahora pedir lock
                     let operacion_id = format!("alquiler-{}-{}", pendiente.bici_id, pendiente.transaccion_id);
-                    self.enviar_al_coordinador("PedirLockLog", serde_json::to_string(&PedirLockLog {
+                    self.enviar_al_coordinador("PedirLockLog", match serde_json::to_string(&PedirLockLog {
                         estacion_id: 0,
                         operacion_id,
-                    }).unwrap_or_default());
+                    }) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    });
                 }
             }
             "RespuestaLockLog" => {
@@ -225,9 +232,10 @@ impl Handler<MensajeRecibido> for AdministradorRed {
             }
             "VecinasExistentes" => {
                 info!("AdministradorRed: recibidas {} vecinas existentes",
-                    serde_json::from_str::<common::VecinasExistentes>(&msg.contenido)
-                        .map(|v| v.vecinas.len())
-                        .unwrap_or(0));
+                    match serde_json::from_str::<common::VecinasExistentes>(&msg.contenido) {
+                        Ok(v) => v.vecinas.len(),
+                        Err(_) => 0,
+                    });
             }
             otro => {
                 log::warn!("AdministradorRed: mensaje TCP desconocido '{}'", otro);
@@ -265,13 +273,16 @@ impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
         info!("AdministradorRed: iniciando flujo de alquiler para bici {}", msg.bici_id);
         // 1. Preautorizar pago
         self.pendiente_alquiler = Some(msg.clone());
-        let json = serde_json::to_string(&PreautorizarPago {
+        let json = match serde_json::to_string(&PreautorizarPago {
             transaccion_id: 0,
             usuario_id: msg.usuario_id,
             bici_id: msg.bici_id,
             estacion_origen_id: 0,
             monto: msg.monto_preautorizado,
-        }).unwrap_or_default();
+        }) {
+            Ok(s) => s,
+            Err(_) => String::new(),
+        };
         self.enviar_al_banco("PreautorizarPago", json);
     }
 }
@@ -281,12 +292,15 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
 
     fn handle(&mut self, msg: SolicitarDevolucionCompleto, _ctx: &mut Self::Context) {
         info!("AdministradorRed: iniciando flujo de devolución para bici {}", msg.bici_id);
-        let json = serde_json::to_string(&CobrarPago {
+        let json = match serde_json::to_string(&CobrarPago {
             transaccion_id: 0,
             monto_final: 0.0,
             estacion_destino_id: 0,
             timestamp_devolucion: timestamp_secs(),
-        }).unwrap_or_default();
+        }) {
+            Ok(s) => s,
+            Err(_) => String::new(),
+        };
         self.enviar_al_banco("CobrarPago", json);
     }
 }
@@ -309,10 +323,13 @@ impl AdministradorRed {
                 let op_id = op.nueva_entrada.operacion_id.clone();
                 handler.do_send(EnviarMensaje {
                     tipo: "PedirLockLog".to_string(),
-                    contenido: serde_json::to_string(&PedirLockLog {
+                    contenido: match serde_json::to_string(&PedirLockLog {
                         estacion_id: 0,
                         operacion_id: op_id.clone(),
-                    }).unwrap_or_default(),
+                    }) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    },
                     destino: String::new(),
                 });
                 info!("AdministradorRed: solicitando lock para operación {}", op_id);
@@ -327,7 +344,10 @@ impl AdministradorRed {
             if let Some(ref handler) = self.handler_banco {
                 handler.do_send(EnviarMensaje {
                     tipo: "CobrarPago".to_string(),
-                    contenido: serde_json::to_string(&cobro).unwrap_or_default(),
+                    contenido: match serde_json::to_string(&cobro) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    },
                     destino: String::new(),
                 });
                 return;
@@ -339,12 +359,15 @@ impl AdministradorRed {
         if msg.otorgado {
             info!("AdministradorRed: lock otorgado para operación {}", msg.operacion_id);
             if let Some(op) = self.cola_pendientes.pop_front() {
-                self.enviar_al_coordinador("LiberarLockLog", serde_json::to_string(&LiberarLockLog {
+                self.enviar_al_coordinador("LiberarLockLog", match serde_json::to_string(&LiberarLockLog {
                     estacion_id: 0,
                     operacion_id: msg.operacion_id.clone(),
                     estado_actualizado: msg.estado_actual.clone(),
                     nueva_entrada: op.nueva_entrada,
-                }).unwrap_or_default());
+                }) {
+                    Ok(s) => s,
+                    Err(_) => String::new(),
+                });
             }
         } else {
             info!("AdministradorRed: lock no disponible para operación {}, encolado", msg.operacion_id);

@@ -23,9 +23,11 @@ pub use types::*;
 /// # Panics
 /// Finaliza el proceso con código `1` si el argumento no puede parsearse.
 pub fn parse_arg<T: std::str::FromStr>(arg: &str, name: &str) -> T {
-    arg.parse::<T>()
-        .unwrap_or_else(|_| {
+    match arg.parse::<T>() {
+        Ok(v) => v,
+        Err(_) => {
             eprintln!("Error: {} inválido: {}", name, arg);
             std::process::exit(1);
-        })
+        }
+    }
 }

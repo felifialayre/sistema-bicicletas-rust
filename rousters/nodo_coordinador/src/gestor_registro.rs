@@ -64,29 +64,32 @@ impl GestorRegistro {
         coords_usuario: &Coordenadas,
         radio_km: f64,
     ) -> Vec<InfoEstacionDisponibilidad> {
-        let mut estaciones_cercanas = Vec::new();
+        let mut estaciones_cercanas: Vec<(f64, InfoEstacionDisponibilidad)> = Vec::new();
 
         for estacion in self.estaciones_registradas.values() {
             let distancia = calcular_distancia(coords_usuario, &estacion.coordenadas);
 
             if distancia <= radio_km {
-                
                 let (slots_libres, slots_ocupados) = match self.cache_estado_estaciones.get(&estacion.estacion_id) {
                     Some(estado) => (estado.slots_libres, estado.slots_ocupados),
                     None => (0, 0),
                 };
 
-                estaciones_cercanas.push(InfoEstacionDisponibilidad {
+                estaciones_cercanas.push((distancia, InfoEstacionDisponibilidad {
                     estacion_id: estacion.estacion_id,
                     coordenadas: estacion.coordenadas.clone(),
                     addr_tcp: estacion.addr_tcp.clone(),
                     slots_libres,
                     slots_ocupados,
-                });
+                }));
             }
         }
 
-        estaciones_cercanas
+        estaciones_cercanas.sort_by(|a, b| match a.0.partial_cmp(&b.0) {
+            Some(ord) => ord,
+            None => std::cmp::Ordering::Equal,
+        });
+        estaciones_cercanas.into_iter().map(|(_, est)| est).collect()
     }
 }
 

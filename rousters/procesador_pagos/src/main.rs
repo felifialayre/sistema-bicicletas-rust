@@ -23,5 +23,5 @@ async fn main() {
     let pagos = ProcesadorPagos::new(bind_addr.to_string());
     let _addr = pagos.start();
 
-    tokio::signal::ctrl_c().await.unwrap();
+    let _ = tokio::signal::ctrl_c().await;
 }

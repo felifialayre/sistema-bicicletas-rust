@@ -1,3 +1,4 @@
+#![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, Message, MessageResult, ResponseFuture, Running};
 use common::*;
 use log::info;
@@ -69,10 +70,13 @@ impl Actor for NodoCoordinador {
                 };
 
                 // Enviar identificación con nuestra identidad real.
-                let json = serde_json::to_string(&InfoNodo {
+                let json = match serde_json::to_string(&InfoNodo {
                     id: id_clone,
                     addr_tcp: tcp_addr_clone.clone(),
-                }).unwrap_or_default();
+                }) {
+                    Ok(s) => s,
+                    Err(_) => String::new(),
+                };
                 handler.do_send(EnviarMensaje {
                     tipo: "Identificacion".to_string(),
                     contenido: json,
@@ -98,7 +102,10 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
         match msg.tipo_mensaje.as_str() {
             "QuienEsLider" => {
                 let lider = self.handle_quien_es_lider();
-                let json = serde_json::to_string(&lider).unwrap_or_default();
+                let json = match serde_json::to_string(&lider) {
+                    Ok(s) => s,
+                    Err(_) => String::new(),
+                };
                 handler.do_send(EnviarMensaje {
                     tipo: "InfoLider".to_string(),
                     contenido: json,
@@ -106,6 +113,19 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                 });
             }
             "RegistrarEstacion" => {
+                let soy_lider = self.rol == RolNodo::Lider || self.id_lider == Some(self.id);
+                if !soy_lider {
+                    if let Some(lider_id) = self.id_lider
+                        && let Some(lider_conn) = self.nodos_vecinos.get(&lider_id)
+                    {
+                        lider_conn.do_send(EnviarMensaje {
+                            tipo: "RegistrarEstacion".to_string(),
+                            contenido: msg.contenido.clone(),
+                            destino: String::new(),
+                        });
+                    }
+                    return;
+                }
                 if let Ok(reg) = serde_json::from_str::<RegistrarEstacion>(&msg.contenido) {
                     if let Some(ref addr) = self.gestor_registro {
                         addr.do_send(crate::gestor_registro::RegistrarEstacion {
@@ -115,7 +135,6 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         });
                         info!("Nodo {}: registrada estación {}", self.id, reg.estacion_id);
                     }
-                    // Enviar VecinasExistentes a la nueva estación
                     let gestor_reg = self.gestor_registro.clone();
                     let handler_clone2 = handler.clone();
                     let coords = reg.coordenadas.clone();
@@ -126,13 +145,16 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                 coordenadas: coords,
                                 radio_km: 10.0,
                             }).await {
-                                let json = serde_json::to_string(&VecinasExistentes {
+                                let json = match serde_json::to_string(&VecinasExistentes {
                                     vecinas: resp.estaciones.iter().map(|e| InfoEstacion {
                                         id: e.estacion_id,
                                         coordenadas: e.coordenadas.clone(),
                                         addr_tcp: e.addr_tcp.clone(),
                                     }).collect(),
-                                }).unwrap_or_default();
+                                }) {
+                                    Ok(s) => s,
+                                    Err(_) => String::new(),
+                                };
                                 handler_clone2.do_send(EnviarMensaje {
                                     tipo: "VecinasExistentes".to_string(),
                                     contenido: json,
@@ -143,6 +165,19 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                 }
             }
             "NotificarEstadoEstacion" => {
+                let soy_lider = self.rol == RolNodo::Lider || self.id_lider == Some(self.id);
+                if !soy_lider {
+                    if let Some(lider_id) = self.id_lider
+                        && let Some(lider_conn) = self.nodos_vecinos.get(&lider_id)
+                    {
+                        lider_conn.do_send(EnviarMensaje {
+                            tipo: "NotificarEstadoEstacion".to_string(),
+                            contenido: msg.contenido.clone(),
+                            destino: String::new(),
+                        });
+                    }
+                    return;
+                }
                 if let Ok(est) = serde_json::from_str::<NotificarEstadoEstacion>(&msg.contenido)
                     && let Some(ref addr) = self.gestor_registro {
                         addr.do_send(ActualizarEstado {
@@ -156,11 +191,14 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
             "PedirLockLog" => {
                 if let Ok(lock) = serde_json::from_str::<PedirLockLog>(&msg.contenido) {
                     if self.rol != RolNodo::Lider {
-                        let json = serde_json::to_string(&RespuestaLockLog {
+                        let json = match serde_json::to_string(&RespuestaLockLog {
                             operacion_id: lock.operacion_id,
                             otorgado: false,
                             estado_actual: std::collections::HashMap::new(),
-                        }).unwrap_or_default();
+                        }) {
+                            Ok(s) => s,
+                            Err(_) => String::new(),
+                        };
                         handler.do_send(EnviarMensaje {
                             tipo: "RespuestaLockLog".to_string(),
                             contenido: json,
@@ -178,11 +216,14 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                     operacion_id: lock.operacion_id.clone(),
                                 }).await {
                                     Ok(ResultadoOtorgar::Otorgado(estado)) => {
-                                        let json = serde_json::to_string(&RespuestaLockLog {
+                                        let json = match serde_json::to_string(&RespuestaLockLog {
                                             operacion_id: lock.operacion_id,
                                             otorgado: true,
                                             estado_actual: estado,
-                                        }).unwrap_or_default();
+                                        }) {
+                                            Ok(s) => s,
+                                            Err(_) => String::new(),
+                                        };
                                         handler_clone.do_send(EnviarMensaje {
                                             tipo: "RespuestaLockLog".to_string(),
                                             contenido: json,
@@ -190,11 +231,14 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                         });
                                     }
                                     _ => {
-                                        let json = serde_json::to_string(&RespuestaLockLog {
+                                        let json = match serde_json::to_string(&RespuestaLockLog {
                                             operacion_id: lock.operacion_id,
                                             otorgado: false,
                                             estado_actual: std::collections::HashMap::new(),
-                                        }).unwrap_or_default();
+                                        }) {
+                                            Ok(s) => s,
+                                            Err(_) => String::new(),
+                                        };
                                         handler_clone.do_send(EnviarMensaje {
                                             tipo: "RespuestaLockLog".to_string(),
                                             contenido: json,
@@ -204,11 +248,14 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                 }
                             }
                             None => {
-                                let json = serde_json::to_string(&RespuestaLockLog {
+                                let json = match serde_json::to_string(&RespuestaLockLog {
                                     operacion_id: lock.operacion_id,
                                     otorgado: false,
                                     estado_actual: std::collections::HashMap::new(),
-                                }).unwrap_or_default();
+                                }) {
+                                    Ok(s) => s,
+                                    Err(_) => String::new(),
+                                };
                                 handler_clone.do_send(EnviarMensaje {
                                     tipo: "RespuestaLockLog".to_string(),
                                     contenido: json,
@@ -234,10 +281,13 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                 estado_actualizado: lib.estado_actualizado,
                                 nueva_entrada: lib.nueva_entrada,
                             }).await.is_ok() {
-                                let json = serde_json::to_string(&LockLiberado {
+                                let json = match serde_json::to_string(&LockLiberado {
                                     operacion_id: lib.operacion_id.clone(),
                                     exito: true,
-                                }).unwrap_or_default();
+                                }) {
+                                    Ok(s) => s,
+                                    Err(_) => String::new(),
+                                };
                                 handler_clone.do_send(EnviarMensaje {
                                     tipo: "LockLiberado".to_string(),
                                     contenido: json,
@@ -251,7 +301,10 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                 if let Ok(consulta) = serde_json::from_str::<ConsultarDisponibilidadCercana>(&msg.contenido) {
                     if self.rol != RolNodo::Lider {
                         let lider_info = self.handle_quien_es_lider();
-                        let json = serde_json::to_string(&lider_info).unwrap_or_default();
+                        let json = match serde_json::to_string(&lider_info) {
+                            Ok(s) => s,
+                            Err(_) => String::new(),
+                        };
                         handler.do_send(EnviarMensaje {
                             tipo: "InfoLider".to_string(),
                             contenido: json,
@@ -263,10 +316,14 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                     let handler_clone = handler.clone();
                     actix::spawn(async move {
                         if let Some(addr) = gestor {
-                            let res = addr.send(consulta).await.unwrap_or_else(|_| {
-                                RespuestaDisponibilidadCercana { estaciones: Vec::new() }
-                            });
-                            let json = serde_json::to_string(&res).unwrap_or_default();
+                            let res = match addr.send(consulta).await {
+                                Ok(r) => r,
+                                Err(_) => RespuestaDisponibilidadCercana { estaciones: Vec::new() },
+                            };
+                            let json = match serde_json::to_string(&res) {
+                                Ok(s) => s,
+                                Err(_) => String::new(),
+                            };
                             handler_clone.do_send(EnviarMensaje {
                                 tipo: "RespuestaDisponibilidadCercana".to_string(),
                                 contenido: json,
@@ -294,16 +351,21 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                 let mi_id = self.id;
 
                 actix::spawn(async move {
-                    let entradas = gestor_log
+                    let entradas = match gestor_log
                         .send(ObtenerLogCompleto)
                         .await
-                        .unwrap_or_default();
+                    {
+                        Ok(v) => v,
+                        Err(_) => Vec::new(),
+                    };
 
-                    let contenido = serde_json::to_string(&RespuestaLog {
+                    let contenido = match serde_json::to_string(&RespuestaLog {
                         nodo_id: mi_id,
                         entradas: &entradas,
-                    })
-                    .unwrap_or_default();
+                    }) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    };
 
                     handler.do_send(EnviarMensaje {
                         tipo: "LogCompleto".to_string(),
@@ -323,10 +385,17 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                 }
             }
             "Ok" => {
-                if let Some((&id, _)) = self.nodos_vecinos.iter().find(|(_, h)| **h == handler) {
+                if let Some(id) = serde_json::from_str::<serde_json::Value>(&msg.contenido)
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(|id| id.as_u64()))
+                    .map(|id| id as u32)
+                {
                     self.manejar_ok_recibido(id);
+                    if !self.nodos_vecinos.contains_key(&id) {
+                        self.agregar_vecino(id, handler.clone());
+                    }
                 } else {
-                    log::warn!("Nodo {}: Ok de vecino desconocido", self.id);
+                    log::warn!("Nodo {}: Ok sin id_nodo en payload", self.id);
                 }
             }
             "Coordinador" => {
@@ -613,7 +682,10 @@ impl Handler<PedirLogCompleto> for NodoCoordinador {
         Box::pin(async move {
             match gestor_log {
                 Some(addr) => {
-                    let entradas = addr.send(ObtenerLogCompleto).await.unwrap_or_default();
+                    let entradas = match addr.send(ObtenerLogCompleto).await {
+                        Ok(v) => v,
+                        Err(_) => Vec::new(),
+                    };
                     LogCompleto { entradas }
                 }
                 None => LogCompleto {

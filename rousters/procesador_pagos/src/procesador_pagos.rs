@@ -1,3 +1,4 @@
+#![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, MessageResult};
 use common::{
     timestamp_secs, CancelarPago, CobrarPago, EstadoTransaccion, PreautorizarPago, RespuestaPago,
@@ -159,7 +160,10 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
             "PreautorizarPago" => {
                 if let Ok(req) = serde_json::from_str::<PreautorizarPago>(&msg.contenido) {
                     let res = self.handle_preautorizar(req);
-                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    let json = match serde_json::to_string(&res) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    };
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaPago".to_string(),
                         contenido: json,
@@ -170,7 +174,10 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
             "CobrarPago" => {
                 if let Ok(req) = serde_json::from_str::<CobrarPago>(&msg.contenido) {
                     let res = self.handle_cobrar(req);
-                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    let json = match serde_json::to_string(&res) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    };
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaPago".to_string(),
                         contenido: json,
@@ -181,7 +188,10 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
             "CancelarPago" => {
                 if let Ok(req) = serde_json::from_str::<CancelarPago>(&msg.contenido) {
                     let res = self.handle_cancelar(req);
-                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    let json = match serde_json::to_string(&res) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    };
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaPago".to_string(),
                         contenido: json,

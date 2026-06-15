@@ -81,14 +81,30 @@ impl NodoCoordinador {
     /// - `bind_addr`: dirección TCP de escucha.
     /// - `vecinos`: pares `(id, addr_tcp)` del resto del clúster.
     pub fn new(id: u32, bind_addr: String, vecinos: Vec<(u32, String)>) -> Self {
+        // Pre-inicializar líder como el nodo con ID más alto del clúster.
+        // El algoritmo Bully elegirá al mismo nodo, y así las consultas
+        // "QuienEsLider" responden correctamente antes de que Bully termine.
+        let max_id = match vecinos.iter().map(|(nid, _)| *nid).max() {
+            Some(max) => std::cmp::max(id, max),
+            None => id,
+        };
+        let max_addr = if max_id == id {
+            bind_addr.clone()
+        } else {
+            match vecinos.iter().find(|(nid, _)| *nid == max_id) {
+                Some((_, addr)) => addr.clone(),
+                None => bind_addr.clone(),
+            }
+        };
+
         Self {
             id,
             bind_addr,
             vecinos,
             nodos_vecinos: HashMap::new(),
             rol: RolNodo::Normal,
-            id_lider: None,
-            addr_lider: None,
+            id_lider: Some(max_id),
+            addr_lider: Some(max_addr),
             gestor_log: None,
             gestor_registro: None,
             gestor_consultas_app: None,

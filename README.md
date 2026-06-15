@@ -1,7 +1,6 @@
 # Trabajo Práctico — Programación Concurrente
 ## Sistema de Alquiler de Bicicletas Distribuido
 
-
 ## Integrantes
 
 | Integrante | Padrón |
@@ -9,6 +8,50 @@
 | Juana Segura| 111805|
 | Diego Cortez| 111753|
 | Felipe Fialayre|112202|
+
+## Cómo ejecutar
+
+Todos los scripts están en `rousters/`.
+
+### Demo local (todo en una máquina)
+
+```bash
+cd rousters
+./run_demo.sh
+```
+
+Args opcionales: `[pagos_addr] [coord_base_port] [coord_count] [est_slots] [est_base_port] [est_count] [app_user_id]`
+
+### Componentes individuales (para ejecutar distribuido)
+
+```bash
+# 1. Banco
+./run_banco.sh [bind_addr]
+
+# 2. Coordinador (uno por máquina)
+./run_coordinador.sh <id> <bind_addr> <vecinos>
+# Ej: ./run_coordinador.sh 1 127.0.0.1:9001 "2:127.0.0.1:9002,3:127.0.0.1:9003"
+
+# 3. Estación (una por máquina)
+./run_estacion.sh <id> <slots> <bind_addr> <lat> <lng> <coords_list> <banco_addr>
+
+# 4. AppUsuario
+./run_app_usuario.sh [user_id] [coords_list]
+```
+
+### Scripts auxiliares
+
+| Script | Propósito |
+|--------|-----------|
+| `run_coordinadores.sh` | Arranca N coordinadores en localhost |
+| `run_estaciones.sh` | Arranca M estaciones en localhost |
+| `run_demo.sh` | Orquestador completo (banco → coordinadores → estaciones → app) |
+
+### Logging
+
+```bash
+RUST_LOG=debug ./target/release/nodo_coordinador ...
+```
 
 
 
@@ -720,7 +763,7 @@ struct QuienEsLider {}
 
 // Del algoritmo Bully
 struct Eleccion { id_nodo: u32 }
-struct Ok {}
+struct Ok { id: u32 }          // incluye el id del remitente para identificar la respuesta
 struct Coordinador { id_lider: u32, addr_tcp: String }
 
 // De un nuevo líder al recuperar estado tras Bully
@@ -875,7 +918,7 @@ Se usa para elegir el nodo líder del clúster de `NodoCoordinador`. Ante la ca�
 
 ```rust
 struct Eleccion { id_nodo: u32 }
-struct Ok {}
+struct Ok { id: u32 }          // incluye el id del remitente
 struct Coordinador { id_lider: u32, addr_tcp: String }
 struct PedirLogCompleto {}
 struct LogCompleto { entradas: Vec<EntradaLog> }

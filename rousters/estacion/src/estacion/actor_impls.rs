@@ -1,3 +1,4 @@
+#![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, MessageResult, Running};
 use log::info;
 use common::{
@@ -97,7 +98,10 @@ impl Handler<MensajeRecibido> for EstacionActor {
                                     usuario_id: req.usuario_id,
                                     bici_id,
                                     slot_id: req.slot_id,
-                                    transaccion_id: res.transaccion_id.clone().unwrap_or_default(),
+                                    transaccion_id: match res.transaccion_id.clone() {
+                                        Some(v) => v,
+                                        None => String::new(),
+                                    },
                                     monto_preautorizado: 0.0,
                                 });
                             }
@@ -105,7 +109,10 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         // Notificar estado actualizado al coordinador
                         self.notificar_estado_al_coordinador();
                     }
-                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    let json = match serde_json::to_string(&res) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    };
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaOperacion".to_string(),
                         contenido: json,
@@ -129,7 +136,10 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         // Notificar estado actualizado al coordinador
                         self.notificar_estado_al_coordinador();
                     }
-                    let json = serde_json::to_string(&res).unwrap_or_default();
+                    let json = match serde_json::to_string(&res) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    };
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaOperacion".to_string(),
                         contenido: json,
@@ -154,11 +164,14 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         });
 
                         // Registrar estación con el líder
-                        let json = serde_json::to_string(&common::RegistrarEstacion {
+                        let json = match serde_json::to_string(&common::RegistrarEstacion {
                             estacion_id: self.id,
                             coordenadas: self.coordenadas.clone(),
                             addr_tcp: self.bind_addr.clone(),
-                        }).unwrap_or_default();
+                        }) {
+                            Ok(s) => s,
+                            Err(_) => String::new(),
+                        };
                         admin.do_send(EnviarAlLider {
                             tipo: "RegistrarEstacion".to_string(),
                             contenido: json,
@@ -167,12 +180,15 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         // Notificar estado inicial
                         let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count() as u32;
                         let ocupados = self.estado_slots.len() as u32 - libres;
-                        let json2 = serde_json::to_string(&NotificarEstadoEstacion {
+                        let json2 = match serde_json::to_string(&NotificarEstadoEstacion {
                             estacion_id: self.id,
                             slots_libres: libres,
                             slots_ocupados: ocupados,
                             timestamp: timestamp_secs(),
-                        }).unwrap_or_default();
+                        }) {
+                            Ok(s) => s,
+                            Err(_) => String::new(),
+                        };
                         admin.do_send(EnviarAlLider {
                             tipo: "NotificarEstadoEstacion".to_string(),
                             contenido: json2,
@@ -318,12 +334,15 @@ impl EstacionActor {
             let ocupados = self.estado_slots.len() as u32 - libres;
             admin.do_send(crate::administrador_red::EnviarAlLider {
                 tipo: "NotificarEstadoEstacion".to_string(),
-                contenido: serde_json::to_string(&NotificarEstadoEstacion {
+                contenido: match serde_json::to_string(&NotificarEstadoEstacion {
                     estacion_id: self.id,
                     slots_libres: libres,
                     slots_ocupados: ocupados,
                     timestamp: timestamp_secs(),
-                }).unwrap_or_default(),
+                }) {
+                    Ok(s) => s,
+                    Err(_) => String::new(),
+                },
             });
         }
     }
