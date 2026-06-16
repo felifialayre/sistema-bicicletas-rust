@@ -43,7 +43,7 @@ for i in $(seq 0 $((COUNT - 1))); do
     else
         terminal_args+=(--tab)
     fi
-    terminal_args+=(-t "Coordinador $id" -- bash -c 'cd "'"$SCRIPT_DIR"'/.." && RUST_LOG=info "'"$BIN"'" "'"$id"'" "'"$BIND"'" "'"$vecinos"'"; exec bash')
+    terminal_args+=(-t "Coordinador $id" -e "bash -c 'cd \"$SCRIPT_DIR/..\" && RUST_LOG=info \"$BIN\" \"$id\" \"$BIND\" \"$vecinos\"; exec bash'")
 done
 
 echo "[coordinadores] Abriendo $COUNT coordinadores en pestañas..."

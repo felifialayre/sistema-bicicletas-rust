@@ -13,41 +13,143 @@
 
 ## Cómo ejecutar
 
-Todos los scripts están en `rousters/scripts/`.
+Todos los scripts están en `rousters/scripts/` y deben ejecutarse desde `rousters/`.
 
-### Demo local (todo en una máquina)
+```
+cd rousters
+```
+
+La variable de entorno `HOST` se usa en todas las direcciones IP por defecto. Si no se setea, se autodetecta la IP de la LAN.
+
+---
+
+### Demo completa (todo en una máquina)
+
+Levanta todos los componentes automáticamente en una sola terminal:
 
 ```bash
-cd rousters
 ./scripts/run_demo.sh
 ```
 
 Args opcionales: `[pagos_addr] [coord_base_port] [coord_count] [est_slots] [est_base_port] [est_count] [app_user_id]`
 
-### Componentes individuales (para ejecutar distribuido)
+| Argumento | Default | Descripción |
+|-----------|---------|-------------|
+| `pagos_addr` | `${HOST}:6000` | Dirección del banco |
+| `coord_base_port` | `9001` | Puerto inicial para N coordinadores |
+| `coord_count` | `4` | Cantidad de coordinadores |
+| `est_slots` | `10` | Slots por estación |
+| `est_base_port` | `7001` | Puerto inicial para M estaciones |
+| `est_count` | `3` | Cantidad de estaciones |
+| `app_user_id` | `1` | ID del usuario |
+
+---
+
+### Componentes individuales
+
+#### 1. Banco (ProcesadorPagos)
 
 ```bash
-# 1. Banco
 ./scripts/run_banco.sh [bind_addr]
+```
 
-# 2. Coordinador (uno por máquina)
+| Argumento | Default | Descripción |
+|-----------|---------|-------------|
+| `bind_addr` | `${HOST}:6000` | Dirección TCP de escucha |
+
+#### 2. Coordinadores
+
+**Un solo coordinador:**
+
+```bash
 ./scripts/run_coordinador.sh <id> <bind_addr> <vecinos>
-# Ej: ./scripts/run_coordinador.sh 1 127.0.0.1:9001 "2:127.0.0.1:9002,3:127.0.0.1:9003"
+```
 
-# 3. Estación (una por máquina)
-./scripts/run_estacion.sh <id> <slots> <bind_addr> <lat> <lng> <coordinadores> <banco_addr>
+| Argumento | Descripción |
+|-----------|-------------|
+| `id` | Identificador numérico del nodo |
+| `bind_addr` | Dirección TCP de escucha (ej: `127.0.0.1:9001`) |
+| `vecinos` | Lista separada por comas de `id:addr` (ej: `"2:127.0.0.1:9002,3:127.0.0.1:9003"`) |
 
-# 4. AppUsuario
+**Múltiples coordinadores en localhost** (abre una pestaña de terminal por nodo):
+
+```bash
+./scripts/run_coordinadores.sh [base_port] [count]
+```
+
+| Argumento | Default | Descripción |
+|-----------|---------|-------------|
+| `base_port` | `9001` | Puerto base; cada coordinador usa `base_port + i` |
+| `count` | `4` | Cantidad de coordinadores |
+
+Ejemplo: `./scripts/run_coordinadores.sh 9001 3` levanta 3 coordinadores en 9001, 9002, 9003.
+
+#### 3. Estaciones
+
+**Una estación:**
+
+```bash
+./scripts/run_estacion.sh <id> <slots> <bind_addr> <lat> <lng> [coordinadores] [banco_addr]
+```
+
+| Argumento | Default | Descripción |
+|-----------|---------|-------------|
+| `id` | — | ID de la estación |
+| `slots` | — | Cantidad de slots (10–20) |
+| `bind_addr` | — | Dirección TCP de escucha |
+| `lat` | — | Latitud |
+| `lng` | — | Longitud |
+| `coordinadores` | `${HOST}:9001,...` | Lista de direcciones del clúster coordinador |
+| `banco_addr` | `${HOST}:6000` | Dirección del banco |
+
+Si se pasan menos de 5 argumentos, el script corre en modo interactivo pidiendo los datos.
+
+**Múltiples estaciones en localhost** (abre una pestaña de terminal por estación):
+
+```bash
+./scripts/run_estaciones.sh [slots] [coordinadores] [banco_addr] [base_port] [count]
+```
+
+| Argumento | Default | Descripción |
+|-----------|---------|-------------|
+| `slots` | `10` | Slots por estación |
+| `coordinadores` | `${HOST}:9001,...` | Lista de coordinadores |
+| `banco_addr` | `${HOST}:6000` | Dirección del banco |
+| `base_port` | `7001` | Puerto base |
+| `count` | `3` | Cantidad de estaciones |
+
+Cada estación tiene coordenadas fijas según su puerto: 7001→(0.01,0.01), 7002→(0.02,0.02), etc.
+
+#### 4. AppUsuario
+
+```bash
 ./scripts/run_app_usuario.sh [user_id] [coordinadores]
 ```
 
-### Scripts auxiliares
+| Argumento | Default | Descripción |
+|-----------|---------|-------------|
+| `user_id` | `1` | ID del usuario |
+| `coordinadores` | `${HOST}:9001,...` | Lista de direcciones del clúster coordinador |
 
-| Script | Propósito |
-|--------|-----------|
-| `run_coordinadores.sh` | Arranca N coordinadores en localhost |
-| `run_estaciones.sh` | Arranca M estaciones en localhost |
-| `run_demo.sh` | Orquestador completo (banco → coordinadores → estaciones → app) |
+---
+
+### Ejemplo de sesión local (paso a paso)
+
+```bash
+# Terminal 1: Banco
+./scripts/run_banco.sh
+
+# Terminal 2: 4 coordinadores (se abre una pestaña por cada uno)
+./scripts/run_coordinadores.sh
+
+# Terminal 3: 3 estaciones (se abre una pestaña por cada una)
+./scripts/run_estaciones.sh
+
+# Terminal 4: App de usuario
+./scripts/run_app_usuario.sh
+```
+
+---
 
 ### Logging
 

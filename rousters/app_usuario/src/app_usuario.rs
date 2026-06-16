@@ -340,6 +340,11 @@ async fn leer_linea() -> Option<String> {
 #[rtype(result = "()")]
 struct ConsultarEstaciones;
 
+/// Mensaje interno para reintentar el descubrimiento del líder tras una conexión fallida.
+#[derive(Message)]
+#[rtype(result = "()")]
+struct ReintentarDescubrirLider;
+
 // Handlers ---------------------------------------------
 
 /// Inicia una consulta de estaciones cercanas al líder.
@@ -348,6 +353,38 @@ impl Handler<ConsultarEstaciones> for AppUsuario {
 
     fn handle(&mut self, _msg: ConsultarEstaciones, _ctx: &mut Self::Context) {
         self.consultar_estaciones();
+    }
+}
+
+/// Reintenta descubrir el líder enviando `QuienEsLider` al primer coordinador.
+impl Handler<ReintentarDescubrirLider> for AppUsuario {
+    type Result = ();
+
+    fn handle(&mut self, _msg: ReintentarDescubrirLider, ctx: &mut Self::Context) {
+        let addr_user = ctx.address();
+        if let Some(coord_addr) = self.nodos_coordinador.first().cloned() {
+            actix::spawn(async move {
+                match conectar(
+                    &coord_addr,
+                    addr_user.clone().recipient(),
+                    addr_user.recipient(),
+                )
+                .await
+                {
+                    Ok(handler) => {
+                        handler.do_send(EnviarMensaje {
+                            tipo: "QuienEsLider".to_string(),
+                            contenido: "{}".to_string(),
+                            destino: String::new(),
+                        });
+                        info!("AppUsuario: QuienEsLider reenviado a {coord_addr}");
+                    }
+                    Err(e) => {
+                        log::error!("AppUsuario: no se pudo reconectar con {coord_addr}: {e}");
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -435,7 +472,13 @@ impl Handler<MensajeRecibido> for AppUsuario {
                                 addr_user2.do_send(SetHandlerLider(h));
                                 info!("AppUsuario: conectado al líder en {lider_addr}");
                             }
-                            Err(e) => log::error!("AppUsuario: error conectando al líder: {e}"),
+                            Err(e) => {
+                                log::error!(
+                                    "AppUsuario: error conectando al líder {lider_addr}: {e}, reintentando..."
+                                );
+                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                addr_user2.do_send(ReintentarDescubrirLider);
+                            }
                         }
                     });
                 }
@@ -501,12 +544,46 @@ impl Handler<MensajeRecibido> for AppUsuario {
 impl Handler<ErrorConexion> for AppUsuario {
     type Result = ();
 
-    fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: ErrorConexion, ctx: &mut Self::Context) {
+        let es_lider = self.handler_lider.as_ref() == Some(&msg.handler);
         log::warn!(
-            "AppUsuario {}: error de conexión: {}",
+            "AppUsuario {}: error de conexión con {}: {}",
             self.usuario_id,
-            msg.error
+            if es_lider { "el líder" } else { "un peer" },
+            msg.error,
         );
+
+        if es_lider {
+            self.handler_lider = None;
+            self.addr_lider_actual = None;
+
+            let addr_user = ctx.address();
+            if let Some(coord_addr) = self.nodos_coordinador.first().cloned() {
+                actix::spawn(async move {
+                    match conectar(
+                        &coord_addr,
+                        addr_user.clone().recipient(),
+                        addr_user.recipient(),
+                    )
+                    .await
+                    {
+                        Ok(handler) => {
+                            handler.do_send(EnviarMensaje {
+                                tipo: "QuienEsLider".to_string(),
+                                contenido: "{}".to_string(),
+                                destino: String::new(),
+                            });
+                            info!("AppUsuario: QuienEsLider enviado a {coord_addr} tras pérdida de líder");
+                        }
+                        Err(e) => {
+                            log::error!(
+                                "AppUsuario: no se pudo reconectar con {coord_addr}: {e}"
+                            );
+                        }
+                    }
+                });
+            }
+        }
     }
 }
 

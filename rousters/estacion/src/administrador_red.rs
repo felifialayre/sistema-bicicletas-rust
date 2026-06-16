@@ -1,8 +1,8 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
 use common::{
     messages::{
-        CobrarPago, LiberarLockLog, LockLiberado, PedirLockLog, PreautorizarPago, RespuestaLockLog,
-        RespuestaPago, VecinasExistentes,
+        CobrarPago, InfoLider, LiberarLockLog, LockLiberado, PedirLockLog, PreautorizarPago,
+        RespuestaLockLog, RespuestaPago, VecinasExistentes,
     },
     timestamp_secs,
     types::{CobroPendiente, EntradaLog, EstadoBici, OperacionPendiente, TipoEvento},
@@ -301,7 +301,11 @@ impl Handler<ConectarCoordinador> for AdministradorRed {
                     admin_red.do_send(CoordinadorConectado(handler));
                 }
                 Err(e) => {
-                    warn!("AdministradorRed: no se pudo conectar al líder {lider_addr}: {e}");
+                    warn!("AdministradorRed: no se pudo conectar al líder {lider_addr}: {e}, reintentando en 2s...");
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    admin_red.do_send(ConectarCoordinador {
+                        addr_tcp: lider_addr,
+                    });
                 }
             }
         });
@@ -386,7 +390,7 @@ impl Handler<ErrorConexion> for AdministradorRed {
 impl Handler<MensajeRecibido> for AdministradorRed {
     type Result = ();
 
-    fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: MensajeRecibido, ctx: &mut Self::Context) {
         match msg.tipo_mensaje.as_str() {
             "RespuestaPago" => {
                 let resp = match serde_json::from_str::<RespuestaPago>(&msg.contenido) {
@@ -449,6 +453,19 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                         Err(_) => 0,
                     }
                 );
+            }
+            "InfoLider" => {
+                if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
+                    info!(
+                        "AdministradorRed: InfoLider recibido — líder es nodo {} en {}",
+                        info.id_lider, info.addr_tcp_lider
+                    );
+                    self.addr_lider = Some(info.addr_tcp_lider.clone());
+                    ctx.notify(ConectarCoordinador {
+                        addr_tcp: info.addr_tcp_lider.clone(),
+                    });
+                    self.addr_estacion.do_send(msg);
+                }
             }
             otro => {
                 log::warn!("AdministradorRed: mensaje TCP desconocido '{otro}'");
