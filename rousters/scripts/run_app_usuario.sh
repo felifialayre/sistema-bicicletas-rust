@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-HOST="${HOST:-127.0.0.1}"
+HOST="${HOST:-$(ip route get 1 | awk '{print $7; exit}')}"
 USER_ID="${1:-1}"
 COORDS_LIST="${2:-${HOST}:9001,${HOST}:9002,${HOST}:9003}"
 
