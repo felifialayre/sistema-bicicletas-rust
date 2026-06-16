@@ -24,7 +24,7 @@ pub enum ResultadoLiberacion {
     /// Lock liberado. Si hay un `Some`, se otorgó automáticamente al siguiente
     /// en la cola: `(estacion_id, snapshot)`.
     Liberado(Option<(u32, HashMap<u32, EstadoBici>)>),
-    /// La liberación fue ignorada (operacion_id no coincidía con el holder).
+    /// La liberación fue ignorada (`operacion_id` no coincidía con el holder).
     Ignorado,
 }
 
@@ -187,7 +187,7 @@ impl Handler<ProcesarLiberacion> for GestorLog {
         self.estado_bicicletas = msg.estado_actualizado;
 
         if let Err(e) = &self.persistencia.registrar_entrada(&msg.nueva_entrada) {
-            log::error!("Error persistiendo entrada: {}", e);
+            log::error!("Error persistiendo entrada: {e}");
         }
 
         self.log_operaciones.push(msg.nueva_entrada.clone());
@@ -205,8 +205,7 @@ impl Handler<ProcesarLiberacion> for GestorLog {
             Some((estacion_id, operacion_id)) => {
                 let snapshot = self.otorgar_a(estacion_id, operacion_id.clone());
                 info!(
-                    "GestorLog: otorgando lock al siguiente en cola: estación {} (op {})",
-                    estacion_id, operacion_id
+                    "GestorLog: otorgando lock al siguiente en cola: estación {estacion_id} (op {operacion_id})"
                 );
                 MessageResult(ResultadoLiberacion::Liberado(Some((estacion_id, snapshot))))
             }
@@ -233,7 +232,7 @@ impl Handler<ImportarEntradas> for GestorLog {
             if !self.persistencia.esta_procesado(&entrada.operacion_id) {
                 match self.persistencia.registrar_entrada(&entrada) {
                     Ok(()) => self.log_operaciones.push(entrada),
-                    Err(e) => log::error!("Error importando entrada: {}", e),
+                    Err(e) => log::error!("Error importando entrada: {e}"),
                 }
             }
         }
@@ -248,7 +247,7 @@ mod tests {
     use common::types::TipoEvento;
 
     fn nuevo_gestor(nodo_id: u32) -> GestorLog {
-        let _ = std::fs::remove_file(format!("log_coordinador_{}.jsonl", nodo_id));
+        let _ = std::fs::remove_file(format!("log_coordinador_{nodo_id}.jsonl"));
         GestorLog::new(Persistencia::new(nodo_id).unwrap())
     }
 
@@ -347,7 +346,7 @@ mod tests {
             .unwrap();
         match res {
             ResultadoLiberacion::Liberado(Some((id, _))) => assert_eq!(id, 2),
-            otro => panic!("esperaba otorgar a la estación 2, obtuve {:?}", otro),
+            otro => panic!("esperaba otorgar a la estación 2, obtuve {otro:?}"),
         }
     }
 
@@ -419,7 +418,7 @@ mod tests {
                 assert!(matches!(bici.estado, EstadoBicicleta::Disponible));
                 assert_eq!(bici.usuario_actual, None);
             }
-            _ => panic!("esperaba Otorgado"),
+            ResultadoOtorgar::Encolado => panic!("esperaba Otorgado"),
         }
     }
 

@@ -4,9 +4,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
+HOST="${HOST:-127.0.0.1}"
 USER_ID="${1:-1}"
-COORDS_LIST="${2:-127.0.0.1:9001,127.0.0.1:9002,127.0.0.1:9003}"
+COORDS_LIST="${2:-${HOST}:9001,${HOST}:9002,${HOST}:9003}"
+
+BIN="$(ls -t target/release/app_usuario target/debug/app_usuario 2>/dev/null | head -1)"
+if [ -z "$BIN" ]; then
+    echo "[app] No se encuentra el binario. Compilando en debug..."
+    cargo build 2>&1
+    BIN="target/debug/app_usuario"
+fi
 
 echo "[app] Iniciando AppUsuario $USER_ID (coordinadores: $COORDS_LIST)..."
 echo "[app] --- Menú interactivo ---"
-RUST_LOG=info ./target/release/app_usuario "$USER_ID" "$COORDS_LIST"
+RUST_LOG=info "$BIN" "$USER_ID" "$COORDS_LIST"

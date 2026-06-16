@@ -1,4 +1,3 @@
-#![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, MessageResult, Running};
 use common::{
     messages::{
@@ -30,7 +29,7 @@ impl Actor for EstacionActor {
 
         // 1. Crear SlotActors
         for i in 0..self.estado_slots.len() {
-            let slot = SlotActor::new(i as u32, ctx.address()).start();
+            let slot = SlotActor::new(u32::try_from(i).unwrap(), ctx.address()).start();
             self.slots.push(slot);
         }
         info!("Estación {}: {} slots creados", self.id, self.slots.len());
@@ -61,7 +60,7 @@ impl Actor for EstacionActor {
         let addr_estacion = ctx.address();
         if let Some(coord_addr) = coord_addr {
             actix::spawn(async move {
-                info!("Estación: conectando al coordinador {}", coord_addr);
+                info!("Estación: conectando al coordinador {coord_addr}");
                 match conectar(
                     &coord_addr,
                     addr_estacion.clone().recipient(),
@@ -75,14 +74,10 @@ impl Actor for EstacionActor {
                             contenido: "{}".to_string(),
                             destino: String::new(),
                         });
-                        info!("Estación: QuienEsLider enviado a {}", coord_addr);
+                        info!("Estación: QuienEsLider enviado a {coord_addr}");
                     }
                     Err(e) => {
-                        log::error!(
-                            "[Estacion] Error conectando al coordinador {}: {}",
-                            coord_addr,
-                            e
-                        );
+                        log::error!("[Estacion] Error conectando al coordinador {coord_addr}: {e}");
                     }
                 }
             });
@@ -107,77 +102,12 @@ impl Handler<MensajeRecibido> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
-        let handler = msg.handler.clone();
         match msg.tipo_mensaje.as_str() {
             "SolicitarAlquiler" => {
-                if let Ok(req) = serde_json::from_str::<SolicitarAlquiler>(&msg.contenido) {
-                    let mut res = self.procesar_alquiler(req.usuario_id, req.slot_id);
-                    res.addr_tcp_estacion = Some(self.bind_addr.clone());
-                    if res.exito {
-                        if let Some(bici_id) = res.bici_id {
-                            // Iniciar flujo async (PreautorizarPago + NotificarEstado)
-                            if let Some(ref admin) = self.addr_admin_red {
-                                admin.do_send(SolicitarAlquilerCompleto {
-                                    usuario_id: req.usuario_id,
-                                    bici_id,
-                                    slot_id: req.slot_id,
-                                    transaccion_id: match res.transaccion_id.clone() {
-                                        Some(v) => v,
-                                        None => String::new(),
-                                    },
-                                    monto_preautorizado: 0.0,
-                                });
-                            }
-                        }
-                        // Notificar estado actualizado al coordinador
-                        self.notificar_estado_al_coordinador();
-                    }
-                    let json = match serde_json::to_string(&res) {
-                        Ok(s) => s,
-                        Err(_) => String::new(),
-                    };
-                    info!(
-                        "Estación {}: respondiendo alquiler slot {} → éxito={}",
-                        self.id, req.slot_id, res.exito
-                    );
-                    handler.do_send(EnviarMensaje {
-                        tipo: "RespuestaOperacion".to_string(),
-                        contenido: json,
-                        destino: String::new(),
-                    });
-                }
+                self.handle_solicitar_alquiler_msg(&msg);
             }
             "SolicitarDevolucion" => {
-                if let Ok(req) = serde_json::from_str::<SolicitarDevolucion>(&msg.contenido) {
-                    let mut res =
-                        self.procesar_devolucion(req.usuario_id, req.bici_id, req.slot_id);
-                    res.addr_tcp_estacion = Some(self.bind_addr.clone());
-                    if res.exito {
-                        if let Some(ref admin) = self.addr_admin_red {
-                            admin.do_send(SolicitarDevolucionCompleto {
-                                usuario_id: req.usuario_id,
-                                bici_id: req.bici_id,
-                                slot_id: req.slot_id,
-                                transaccion_id: res.transaccion_id.clone().unwrap_or_default(),
-                            });
-                        }
-                        // Notificar estado actualizado al coordinador
-                        self.notificar_estado_al_coordinador();
-                    }
-                    let json = match serde_json::to_string(&res) {
-                        Ok(s) => s,
-                        Err(_) => String::new(),
-                    };
-                    info!(
-                        "Estación {}: respondiendo devolución bici {} → éxito={}",
-                        self.id, req.bici_id, res.exito
-                    );
-                    handler.do_send(EnviarMensaje {
-                        tipo: "RespuestaOperacion".to_string(),
-                        contenido: json,
-                        destino: String::new(),
-                    });
-                }
+                self.handle_solicitar_devolucion_msg(&msg);
             }
             "ConfirmarDevolucion" => {
                 if let Ok(req) = serde_json::from_str::<ConfirmarDevolucion>(&msg.contenido) {
@@ -190,55 +120,7 @@ impl Handler<MensajeRecibido> for EstacionActor {
                 }
             }
             "InfoLider" => {
-                if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
-                    self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
-                    info!(
-                        "Estación {}: líder actual es nodo {} en {}",
-                        self.id, info.id_lider, info.addr_tcp_lider
-                    );
-                    // Decirle a AdministradorRed que se conecte al líder y
-                    // enrutar el registro/estado por él (al líder real).
-                    if let Some(ref admin) = self.addr_admin_red {
-                        admin.do_send(ConectarCoordinador {
-                            addr_tcp: info.addr_tcp_lider.clone(),
-                        });
-
-                        // Registrar estación con el líder
-                        let json = match serde_json::to_string(&RegistrarEstacion {
-                            estacion_id: self.id,
-                            coordenadas: self.coordenadas.clone(),
-                            addr_tcp: self.bind_addr.clone(),
-                        }) {
-                            Ok(s) => s,
-                            Err(_) => String::new(),
-                        };
-                        admin.do_send(EnviarAlLider {
-                            tipo: "RegistrarEstacion".to_string(),
-                            contenido: json,
-                        });
-
-                        // Notificar estado inicial
-                        let libres = self
-                            .estado_slots
-                            .iter()
-                            .filter(|s| matches!(s, EstadoSlot::Libre))
-                            .count() as u32;
-                        let ocupados = self.estado_slots.len() as u32 - libres;
-                        let json2 = match serde_json::to_string(&NotificarEstadoEstacion {
-                            estacion_id: self.id,
-                            slots_libres: libres,
-                            slots_ocupados: ocupados,
-                            timestamp: timestamp_secs(),
-                        }) {
-                            Ok(s) => s,
-                            Err(_) => String::new(),
-                        };
-                        admin.do_send(EnviarAlLider {
-                            tipo: "NotificarEstadoEstacion".to_string(),
-                            contenido: json2,
-                        });
-                    }
-                }
+                self.handle_info_lider_msg(&msg);
             }
             "NuevaEstacionVecina" => {
                 if let Ok(v) = serde_json::from_str::<NuevaEstacionVecina>(&msg.contenido) {
@@ -411,7 +293,7 @@ impl Handler<MostrarEstado> for EstacionActor {
             .count();
         info!("============================================");
         info!("  ESTACION {} — ESTADO", self.id);
-        info!("  Slots: {} libres, {} ocupados", libres, ocupados);
+        info!("  Slots: {libres} libres, {ocupados} ocupados");
         info!(
             "  Bicicletas prestadas: {}",
             self.bicicletas_prestadas.len()
@@ -444,25 +326,132 @@ impl Handler<MostrarEstadoRed> for EstacionActor {
 }
 
 impl EstacionActor {
-    fn notificar_estado_al_coordinador(&self) {
-        if let Some(ref admin) = self.addr_admin_red {
-            let libres = self
-                .estado_slots
-                .iter()
-                .filter(|s| matches!(s, EstadoSlot::Libre))
-                .count() as u32;
-            let ocupados = self.estado_slots.len() as u32 - libres;
-            admin.do_send(crate::administrador_red::EnviarAlLider {
-                tipo: "NotificarEstadoEstacion".to_string(),
-                contenido: match serde_json::to_string(&NotificarEstadoEstacion {
+    fn handle_solicitar_alquiler_msg(&mut self, msg: &MensajeRecibido) {
+        let handler = msg.handler.clone();
+        if let Ok(req) = serde_json::from_str::<SolicitarAlquiler>(&msg.contenido) {
+            let mut res = self.procesar_alquiler(req.usuario_id, req.slot_id);
+            res.addr_tcp_estacion = Some(self.bind_addr.clone());
+            if res.exito {
+                if let Some(bici_id) = res.bici_id
+                    && let Some(ref admin) = self.addr_admin_red
+                {
+                    admin.do_send(SolicitarAlquilerCompleto {
+                        usuario_id: req.usuario_id,
+                        bici_id,
+                        slot_id: req.slot_id,
+                        transaccion_id: res.transaccion_id.clone().unwrap_or_default(),
+                        monto_preautorizado: 0.0,
+                    });
+                }
+                self.notificar_estado_al_coordinador();
+            }
+            let json = serde_json::to_string(&res).unwrap_or_default();
+            info!(
+                "Estación {}: respondiendo alquiler slot {} → éxito={}",
+                self.id, req.slot_id, res.exito
+            );
+            handler.do_send(EnviarMensaje {
+                tipo: "RespuestaOperacion".to_string(),
+                contenido: json,
+                destino: String::new(),
+            });
+        }
+    }
+
+    fn handle_solicitar_devolucion_msg(&mut self, msg: &MensajeRecibido) {
+        let handler = msg.handler.clone();
+        if let Ok(req) = serde_json::from_str::<SolicitarDevolucion>(&msg.contenido) {
+            let mut res = self.procesar_devolucion(req.usuario_id, req.bici_id, req.slot_id);
+            res.addr_tcp_estacion = Some(self.bind_addr.clone());
+            if res.exito {
+                if let Some(ref admin) = self.addr_admin_red {
+                    admin.do_send(SolicitarDevolucionCompleto {
+                        usuario: req.usuario_id,
+                        bici: req.bici_id,
+                        slot: req.slot_id,
+                        transaccion_id: res.transaccion_id.clone().unwrap_or_default(),
+                    });
+                }
+                self.notificar_estado_al_coordinador();
+            }
+            let json = serde_json::to_string(&res).unwrap_or_default();
+            info!(
+                "Estación {}: respondiendo devolución bici {} → éxito={}",
+                self.id, req.bici_id, res.exito
+            );
+            handler.do_send(EnviarMensaje {
+                tipo: "RespuestaOperacion".to_string(),
+                contenido: json,
+                destino: String::new(),
+            });
+        }
+    }
+
+    fn handle_info_lider_msg(&mut self, msg: &MensajeRecibido) {
+        if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
+            self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
+            info!(
+                "Estación {}: líder actual es nodo {} en {}",
+                self.id, info.id_lider, info.addr_tcp_lider
+            );
+            if let Some(ref admin) = self.addr_admin_red {
+                admin.do_send(ConectarCoordinador {
+                    addr_tcp: info.addr_tcp_lider,
+                });
+
+                let json = serde_json::to_string(&RegistrarEstacion {
+                    estacion_id: self.id,
+                    coordenadas: self.coordenadas.clone(),
+                    addr_tcp: self.bind_addr.clone(),
+                })
+                .unwrap_or_default();
+                admin.do_send(EnviarAlLider {
+                    tipo: "RegistrarEstacion".to_string(),
+                    contenido: json,
+                });
+
+                let libres = u32::try_from(
+                    self.estado_slots
+                        .iter()
+                        .filter(|s| matches!(s, EstadoSlot::Libre))
+                        .count(),
+                )
+                .unwrap();
+                let ocupados = u32::try_from(self.estado_slots.len()).unwrap() - libres;
+                let json2 = serde_json::to_string(&NotificarEstadoEstacion {
                     estacion_id: self.id,
                     slots_libres: libres,
                     slots_ocupados: ocupados,
                     timestamp: timestamp_secs(),
-                }) {
-                    Ok(s) => s,
-                    Err(_) => String::new(),
-                },
+                })
+                .unwrap_or_default();
+                admin.do_send(EnviarAlLider {
+                    tipo: "NotificarEstadoEstacion".to_string(),
+                    contenido: json2,
+                });
+            }
+        }
+    }
+
+    fn notificar_estado_al_coordinador(&self) {
+        if let Some(ref admin) = self.addr_admin_red {
+            let libres = u32::try_from(
+                self.estado_slots
+                    .iter()
+                    .filter(|s| matches!(s, EstadoSlot::Libre))
+                    .count(),
+            )
+            .unwrap();
+            let ocupados = u32::try_from(self.estado_slots.len()).unwrap() - libres;
+            admin.do_send(crate::administrador_red::EnviarAlLider {
+                tipo: "NotificarEstadoEstacion".to_string(),
+                contenido: serde_json::to_string(&NotificarEstadoEstacion {
+                    estacion_id: self.id,
+                    slots_libres: libres,
+                    slots_ocupados: ocupados,
+                    timestamp: timestamp_secs(),
+                })
+                .unwrap_or_default(),
             });
         }
     }

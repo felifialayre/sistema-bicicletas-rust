@@ -74,11 +74,12 @@ impl GestorRegistro {
             let distancia = calcular_distancia(coords_usuario, &estacion.coordenadas);
 
             if distancia <= radio_km {
-                let (slots_libres, slots_ocupados) =
-                    match self.cache_estado_estaciones.get(&estacion.estacion_id) {
-                        Some(estado) => (estado.slots_libres, estado.slots_ocupados),
-                        None => (0, 0),
-                    };
+                let (slots_libres, slots_ocupados) = self
+                    .cache_estado_estaciones
+                    .get(&estacion.estacion_id)
+                    .map_or((0, 0), |estado| {
+                        (estado.slots_libres, estado.slots_ocupados)
+                    });
 
                 estaciones_cercanas.push((
                     distancia,
@@ -93,9 +94,9 @@ impl GestorRegistro {
             }
         }
 
-        estaciones_cercanas.sort_by(|a, b| match a.0.partial_cmp(&b.0) {
-            Some(ord) => ord,
-            None => std::cmp::Ordering::Equal,
+        estaciones_cercanas.sort_by(|a, b| {
+            a.0.partial_cmp(&b.0)
+                .map_or(std::cmp::Ordering::Equal, |ord| ord)
         });
         estaciones_cercanas
             .into_iter()
@@ -116,7 +117,10 @@ fn calcular_distancia(c1: &Coordenadas, c2: &Coordenadas) -> f64 {
     let d_lon = (c2.longitud - c1.longitud).to_radians();
     let lat1 = c1.latitud.to_radians();
     let lat2 = c2.latitud.to_radians();
-    let a = (d_lat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (d_lon / 2.0).sin().powi(2);
+    let a = (d_lat / 2.0).sin().mul_add(
+        (d_lat / 2.0).sin(),
+        lat1.cos() * lat2.cos() * (d_lon / 2.0).sin().powi(2),
+    );
     let c = 2.0 * a.sqrt().asin();
     radio_tierra_km * c
 }
@@ -214,7 +218,7 @@ mod tests {
                 estacion_id: 1,
                 slots_libres: 10,
                 slots_ocupados: 2,
-                timestamp: 1680000000,
+                timestamp: 1_680_000_000,
             })
             .await
             .unwrap();

@@ -16,9 +16,9 @@ use network::{CommunicationHandler, EnviarMensaje};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-pub(crate) const T_HEARTBEAT: Duration = Duration::from_secs(1);
-pub(crate) const T_HEARTBEAT_MAX: Duration = Duration::from_secs(3);
-pub(crate) const ELECCION_RETRASO_INICIAL_MS: u64 = 50;
+pub const T_HEARTBEAT: Duration = Duration::from_secs(1);
+pub const T_HEARTBEAT_MAX: Duration = Duration::from_secs(3);
+pub const ELECCION_RETRASO_INICIAL_MS: u64 = 50;
 
 use crate::gestor_consultas_app::GestorConsultasApp;
 use crate::gestor_lider::GestorLider;
@@ -50,7 +50,7 @@ pub struct NodoCoordinador {
     pub(crate) id: u32,
     /// Dirección TCP donde escucha este nodo.
     pub(crate) bind_addr: String,
-    /// Lista de vecinos (id, addr_tcp) conocida al arrancar.
+    /// Lista de vecinos (id, `addr_tcp`) conocida al arrancar.
     #[allow(dead_code)]
     pub(crate) vecinos: Vec<(u32, String)>,
     /// Mapa de vecinos con conexión TCP activa.
@@ -98,10 +98,11 @@ impl NodoCoordinador {
         // Pre-inicializar líder como el nodo con ID más alto del clúster.
         // El algoritmo Bully elegirá al mismo nodo, y así las consultas
         // "QuienEsLider" responden correctamente antes de que Bully termine.
-        let max_id = match vecinos.iter().map(|(nid, _)| *nid).max() {
-            Some(max) => std::cmp::max(id, max),
-            None => id,
-        };
+        let max_id = vecinos
+            .iter()
+            .map(|(nid, _)| *nid)
+            .max()
+            .map_or(id, |max| std::cmp::max(id, max));
         let max_addr = if max_id == id {
             bind_addr.clone()
         } else {
@@ -169,14 +170,11 @@ impl NodoCoordinador {
             return;
         }
         let id = self.id;
-        info!(
-            "Nodo {}: iniciando heartbeats al líder cada {:?}",
-            id, T_HEARTBEAT
-        );
+        info!("Nodo {id}: iniciando heartbeats al líder cada {T_HEARTBEAT:?}");
         self.ultimo_pong = Instant::now();
         let handle = ctx.run_interval(
             T_HEARTBEAT,
-            move |act: &mut NodoCoordinador, ctx: &mut actix::Context<NodoCoordinador>| {
+            move |act: &mut Self, ctx: &mut actix::Context<Self>| {
                 // Enviar Ping al líder
                 if let Some(lider_id) = act.id_lider
                     && let Some(handler) = act.nodos_vecinos.get(&lider_id)
@@ -189,10 +187,7 @@ impl NodoCoordinador {
                 }
                 // Verificar timeout del último Pong
                 if act.ultimo_pong.elapsed() > T_HEARTBEAT_MAX && !act.en_eleccion {
-                    warn!(
-                        "Nodo {}: heartbeat timeout — líder no responde, iniciando elección",
-                        id
-                    );
+                    warn!("Nodo {id}: heartbeat timeout — líder no responde, iniciando elección");
                     ctx.notify_later(
                         IniciarEleccion,
                         Duration::from_millis(ELECCION_RETRASO_INICIAL_MS),

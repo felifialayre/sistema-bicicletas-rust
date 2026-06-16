@@ -21,5 +21,12 @@ ID="$1"
 BIND_ADDR="$2"
 VECINOS="$3"
 
+BIN="$(ls -t target/release/nodo_coordinador target/debug/nodo_coordinador 2>/dev/null | head -1)"
+if [ -z "$BIN" ]; then
+    echo "[coord $ID] No se encuentra el binario. Compilando en debug..."
+    cargo build 2>&1
+    BIN="target/debug/nodo_coordinador"
+fi
+
 echo "[coord $ID] Iniciando NodoCoordinador $ID en $BIND_ADDR (vecinos: $VECINOS)..."
-RUST_LOG=info ./target/release/nodo_coordinador "$ID" "$BIND_ADDR" "$VECINOS"
+RUST_LOG=info "$BIN" "$ID" "$BIND_ADDR" "$VECINOS"

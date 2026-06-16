@@ -13,11 +13,12 @@ use common::parse_arg;
 use log::info;
 use std::env;
 
+const ARG_USUARIO_ID: usize = 1;
+const ARG_COORDINADORES: usize = 2;
+
 #[actix_rt::main]
 async fn main() {
-    env_logger::init();
-    const ARG_USUARIO_ID: usize = 1;
-    const ARG_COORDINADORES: usize = 2;
+    env_logger::builder().format_target(false).init();
 
     let args: Vec<String> = env::args().collect();
 
@@ -41,7 +42,7 @@ async fn main() {
     let _addr = app.start();
 
     if let Err(e) = tokio::signal::ctrl_c().await {
-        eprintln!("Error configurando signal handler: {}", e);
+        eprintln!("Error configurando signal handler: {e}");
         std::process::exit(1);
     }
 }

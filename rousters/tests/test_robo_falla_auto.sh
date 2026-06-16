@@ -18,7 +18,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-PAGOS_ADDR="${1:-127.0.0.1:6000}"
+HOST="${HOST:-127.0.0.1}"
+
+PAGOS_ADDR="${1:-${HOST}:6000}"
 COORD_PORT="${2:-9001}"
 EST_ID="${3:-1}"
 EST_SLOTS="${4:-10}"
@@ -115,9 +117,9 @@ pids+=($!)
 sleep 1
 
 # ── 3. Estación (sin coordinador) ─────────────────────────────
-COORD_LIST="127.0.0.1:$COORD_PORT"
+COORD_LIST="${HOST}:$COORD_PORT"
 info "Iniciando Estación $EST_ID SIN coordinador..."
-RUST_LOG=info ./target/release/estacion "$EST_ID" "$EST_SLOTS" "127.0.0.1:$EST_PORT" \
+RUST_LOG=info ./target/release/estacion "$EST_ID" "$EST_SLOTS" "${HOST}:$EST_PORT" \
     "0.01" "0.01" "$COORD_LIST" "$PAGOS_ADDR" &
 EST_PID=$!
 pids+=($EST_PID)
@@ -126,7 +128,7 @@ sleep 3
 # ── 4. Alquiler ───────────────────────────────────────────────
 BICI_ID=$((EST_ID * 100 + SLOT_ID))
 info "Alquilando bici $BICI_ID (usuario=$USER_ID slot=$SLOT_ID) SIN coordinador..."
-enviar_tcp "127.0.0.1" "$EST_PORT" "SolicitarAlquiler" \
+enviar_tcp "$HOST" "$EST_PORT" "SolicitarAlquiler" \
     "{\"usuario_id\":$USER_ID,\"slot_id\":$SLOT_ID}"
 sleep 2
 
@@ -170,32 +172,17 @@ info ""
 info "══════ FASE B: Recuperación de conectividad ══════"
 
 # ── 7. Iniciar coordinador ────────────────────────────────────
-info "Iniciando NodoCoordinador 1 en 127.0.0.1:$COORD_PORT..."
-RUST_LOG=info ./target/release/nodo_coordinador 1 "127.0.0.1:$COORD_PORT" "" &
+info "Iniciando NodoCoordinador 1 en ${HOST}:$COORD_PORT..."
+RUST_LOG=info ./target/release/nodo_coordinador 1 "${HOST}:$COORD_PORT" "" &
 pids+=($!)
 sleep 2
-
-# La estación ya está corriendo. Cuando el coordinador se conecta,
-# el AdministradorRed recibe InfoLider → ConectarCoordinador →
-# conexión TCP → CoordinadorConectado → procesar_cola_pendientes().
-#
-# Pero la estación necesitará que el timer de reconexión se dispare.
-# En el código actual, la estación solo se conecta al coordinador
-# al recibir InfoLider (cuando el coordinador responde a QuienEsLider
-# durante el handshake inicial). Como la estación ya arrancó sin
-# coordinador, necesita que el timer de reconexión (si existe) o un
-# nuevo mensaje InfoLider active la reconexión.
-#
-# Forzamos el re-descubrimiento reiniciando la estación para que
-# enganche al coordinador. En un escenario real, el timer de
-# reconexión lo haría automáticamente.
 
 info "Reiniciando estación para forzar reconexión al coordinador..."
 kill "$EST_PID" 2>/dev/null || true
 wait "$EST_PID" 2>/dev/null || true
 sleep 1
 
-RUST_LOG=info ./target/release/estacion "$EST_ID" "$EST_SLOTS" "127.0.0.1:$EST_PORT" \
+RUST_LOG=info ./target/release/estacion "$EST_ID" "$EST_SLOTS" "${HOST}:$EST_PORT" \
     "0.01" "0.01" "$COORD_LIST" "$PAGOS_ADDR" &
 pids+=($!)
 sleep 4
@@ -225,10 +212,6 @@ info "=== Verificando limpieza del log local ==="
 if [ -f "$EST_LOG" ]; then
     ENTRIAS=$(wc -l < "$EST_LOG")
     info "Log local tiene $ENTRIAS entrada(s) después del envío"
-    # Las entradas procesadas deberían haberse eliminado del archivo.
-    # Si quedan, es porque se agregaron de nuevo tras reiniciar.
-    # En un escenario ideal deberían estar vacías o tener solo
-    # operaciones de la nueva sesión.
     pass "Log local presente ($ENTRIAS líneas)"
 fi
 
@@ -238,7 +221,7 @@ echo ""
 echo "═══════════════════════════════════════════"
 echo "  Caso de Falla — Resumen"
 echo "═══════════════════════════════════════════"
-echo "  FASE A: robo detectado sin coordinador  → persistencia local"
+echo "  FASE A: robo detectado sin coordinador  -> persistencia local"
 echo "  FASE B: reconexión y envío al log global"
 echo ""
 echo "  Umbral probado: ${ROBO_THRESHOLD}s (producción: 8h)"

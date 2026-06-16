@@ -76,7 +76,7 @@ impl EstacionActor {
     }
 
     /// Procesa el resultado de una operación sobre el log global.
-    pub(crate) fn handle_resultado_operacion_log(&mut self, operacion_id: u32, exito: bool) {
+    pub(crate) fn handle_resultado_operacion_log(&self, operacion_id: u32, exito: bool) {
         info!(
             "Estación {}: resultado operación log {} éxito={}",
             self.id, operacion_id, exito

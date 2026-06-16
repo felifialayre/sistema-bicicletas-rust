@@ -4,31 +4,24 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
+HOST="${HOST:-127.0.0.1}"
+
 # Default: 3 coordinadores en localhost
 BASE_PORT="${1:-9001}"
-COUNT="${2:-3}"
+COUNT="${2:-4}"
 
-# Armar lista de todos los coordinadores (id:addr)
-build_all() {
-    local first=1
-    for i in $(seq 0 $((COUNT - 1))); do
-        local id=$((i + 1))
-        local port=$((BASE_PORT + i))
-        if [ "$first" -eq 1 ]; then
-            printf "%d:127.0.0.1:%d" "$id" "$port"
-            first=0
-        else
-            printf ",%d:127.0.0.1:%d" "$id" "$port"
-        fi
-    done
-}
+BIN="$(ls -t target/release/nodo_coordinador target/debug/nodo_coordinador 2>/dev/null | head -1)"
+if [ -z "$BIN" ]; then
+    echo "[coordinadores] No se encuentra el binario. Compilando en debug..."
+    cargo build 2>&1
+    BIN="target/debug/nodo_coordinador"
+fi
 
-ALL_VECINOS=$(build_all)
-
+terminal_args=()
 for i in $(seq 0 $((COUNT - 1))); do
     id=$((i + 1))
     port=$((BASE_PORT + i))
-    BIND="127.0.0.1:$port"
+    BIND="${HOST}:${port}"
 
     # Vecinos = todos MENOS este
     vecinos=""
@@ -38,15 +31,20 @@ for i in $(seq 0 $((COUNT - 1))); do
         vid=$((j + 1))
         vport=$((BASE_PORT + j))
         if [ "$first" -eq 1 ]; then
-            vecinos=$(printf "%d:127.0.0.1:%d" "$vid" "$vport")
+            vecinos=$(printf "%d:%s:%d" "$vid" "$HOST" "$vport")
             first=0
         else
-            vecinos=$(printf "%s,%d:127.0.0.1:%d" "$vecinos" "$vid" "$vport")
+            vecinos=$(printf "%s,%d:%s:%d" "$vecinos" "$vid" "$HOST" "$vport")
         fi
     done
 
-    echo "[coordinadores] Abriendo ventana para NodoCoordinador $id en $BIND..."
-    gnome-terminal --window -- bash -c "cd '$SCRIPT_DIR/..' && RUST_LOG=info ./target/release/nodo_coordinador '$id' '$BIND' '$vecinos'; exec bash"
+    if [ ${#terminal_args[@]} -eq 0 ]; then
+        terminal_args+=(--window)
+    else
+        terminal_args+=(--tab)
+    fi
+    terminal_args+=(-t "Coordinador $id" -e "bash -c 'cd \"$SCRIPT_DIR/..\" && RUST_LOG=info \"$BIN\" \"$id\" \"$BIND\" \"$vecinos\"; exec bash'")
 done
 
-echo "[coordinadores] $COUNT ventanas abiertas."
+echo "[coordinadores] Abriendo $COUNT coordinadores en pestañas..."
+gnome-terminal "${terminal_args[@]}"

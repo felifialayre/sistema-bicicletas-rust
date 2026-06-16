@@ -1,4 +1,3 @@
-#![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, MessageResult};
 use common::{
     messages::{CancelarPago, CobrarPago, PreautorizarPago, RespuestaPago},
@@ -38,7 +37,7 @@ impl ProcesadorPagos {
         }
     }
 
-    fn handle_preautorizar(&mut self, msg: PreautorizarPago) -> RespuestaPago {
+    fn handle_preautorizar(&mut self, msg: &PreautorizarPago) -> RespuestaPago {
         if self
             .transacciones
             .contains_key(&msg.transaccion_id.to_string())
@@ -84,12 +83,12 @@ impl ProcesadorPagos {
         }
     }
 
-    fn handle_cobrar(&mut self, msg: CobrarPago) -> RespuestaPago {
+    fn handle_cobrar(&mut self, msg: &CobrarPago) -> RespuestaPago {
         let tid = msg.transaccion_id.to_string();
-        match self.transacciones.get_mut(&tid) {
-            Some(tx) => match tx.estado {
+        if let Some(tx) = self.transacciones.get_mut(&tid) {
+            match tx.estado {
                 EstadoTransaccion::Cobrada => {
-                    info!("Banco: transacción {} ya cobrada", tid);
+                    info!("Banco: transacción {tid} ya cobrada");
                     RespuestaPago {
                         transaccion_id: tid,
                         exito: true,
@@ -97,7 +96,7 @@ impl ProcesadorPagos {
                     }
                 }
                 EstadoTransaccion::Cancelada => {
-                    info!("Banco: transacción {} cancelada, no se puede cobrar", tid);
+                    info!("Banco: transacción {tid} cancelada, no se puede cobrar");
                     RespuestaPago {
                         transaccion_id: tid,
                         exito: false,
@@ -127,37 +126,33 @@ impl ProcesadorPagos {
                         mensaje: "Cobro exitoso".to_string(),
                     }
                 }
-            },
-            None => {
-                info!(
-                    "Banco: transacción {} no encontrada, auto-creando como cobrada (offline)",
-                    tid
-                );
-                let ahora = timestamp_secs();
-                self.transacciones.insert(
-                    tid.clone(),
-                    Transaccion {
-                        transaccion_id: tid.clone(),
-                        usuario_id: 0,
-                        bici_id: 0,
-                        estacion_origen_id: msg.estacion_destino_id,
-                        monto_preautorizado: msg.monto_final,
-                        estado: EstadoTransaccion::Cobrada,
-                        timestamp_preautorizacion: ahora,
-                        monto_cobrado: Some(msg.monto_final),
-                        timestamp_cobro: Some(ahora),
-                    },
-                );
-                RespuestaPago {
-                    transaccion_id: tid,
-                    exito: true,
-                    mensaje: "Cobro exitoso (auto-creada)".to_string(),
-                }
+            }
+        } else {
+            info!("Banco: transacción {tid} no encontrada, auto-creando como cobrada (offline)");
+            let ahora = timestamp_secs();
+            self.transacciones.insert(
+                tid.clone(),
+                Transaccion {
+                    transaccion_id: tid.clone(),
+                    usuario_id: 0,
+                    bici_id: 0,
+                    estacion_origen_id: msg.estacion_destino_id,
+                    monto_preautorizado: msg.monto_final,
+                    estado: EstadoTransaccion::Cobrada,
+                    timestamp_preautorizacion: ahora,
+                    monto_cobrado: Some(msg.monto_final),
+                    timestamp_cobro: Some(ahora),
+                },
+            );
+            RespuestaPago {
+                transaccion_id: tid,
+                exito: true,
+                mensaje: "Cobro exitoso (auto-creada)".to_string(),
             }
         }
     }
 
-    fn handle_cancelar(&mut self, msg: CancelarPago) -> RespuestaPago {
+    fn handle_cancelar(&mut self, msg: &CancelarPago) -> RespuestaPago {
         let tid = msg.transaccion_id.to_string();
         match self.transacciones.get_mut(&tid) {
             Some(tx) => {
@@ -210,11 +205,8 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
         match msg.tipo_mensaje.as_str() {
             "PreautorizarPago" => {
                 if let Ok(req) = serde_json::from_str::<PreautorizarPago>(&msg.contenido) {
-                    let res = self.handle_preautorizar(req);
-                    let json = match serde_json::to_string(&res) {
-                        Ok(s) => s,
-                        Err(_) => String::new(),
-                    };
+                    let res = self.handle_preautorizar(&req);
+                    let json = serde_json::to_string(&res).unwrap_or_default();
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaPago".to_string(),
                         contenido: json,
@@ -224,11 +216,8 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
             }
             "CobrarPago" => {
                 if let Ok(req) = serde_json::from_str::<CobrarPago>(&msg.contenido) {
-                    let res = self.handle_cobrar(req);
-                    let json = match serde_json::to_string(&res) {
-                        Ok(s) => s,
-                        Err(_) => String::new(),
-                    };
+                    let res = self.handle_cobrar(&req);
+                    let json = serde_json::to_string(&res).unwrap_or_default();
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaPago".to_string(),
                         contenido: json,
@@ -238,11 +227,8 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
             }
             "CancelarPago" => {
                 if let Ok(req) = serde_json::from_str::<CancelarPago>(&msg.contenido) {
-                    let res = self.handle_cancelar(req);
-                    let json = match serde_json::to_string(&res) {
-                        Ok(s) => s,
-                        Err(_) => String::new(),
-                    };
+                    let res = self.handle_cancelar(&req);
+                    let json = serde_json::to_string(&res).unwrap_or_default();
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaPago".to_string(),
                         contenido: json,
@@ -251,7 +237,7 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
                 }
             }
             otro => {
-                log::warn!("ProcesadorPagos: mensaje TCP desconocido '{}'", otro);
+                log::warn!("ProcesadorPagos: mensaje TCP desconocido '{otro}'");
             }
         }
     }
@@ -266,7 +252,7 @@ impl Handler<PreautorizarPago> for ProcesadorPagos {
         msg: PreautorizarPago,
         _ctx: &mut Self::Context,
     ) -> MessageResult<PreautorizarPago> {
-        MessageResult(self.handle_preautorizar(msg))
+        MessageResult(self.handle_preautorizar(&msg))
     }
 }
 
@@ -275,7 +261,7 @@ impl Handler<CobrarPago> for ProcesadorPagos {
     type Result = MessageResult<CobrarPago>;
 
     fn handle(&mut self, msg: CobrarPago, _ctx: &mut Self::Context) -> MessageResult<CobrarPago> {
-        MessageResult(self.handle_cobrar(msg))
+        MessageResult(self.handle_cobrar(&msg))
     }
 }
 
@@ -288,6 +274,6 @@ impl Handler<CancelarPago> for ProcesadorPagos {
         msg: CancelarPago,
         _ctx: &mut Self::Context,
     ) -> MessageResult<CancelarPago> {
-        MessageResult(self.handle_cancelar(msg))
+        MessageResult(self.handle_cancelar(&msg))
     }
 }

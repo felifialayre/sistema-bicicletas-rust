@@ -1,4 +1,3 @@
-#![allow(clippy::manual_unwrap_or_default)]
 use actix::{AsyncContext, Context};
 use common::{
     messages::{Coordinador, Eleccion},
@@ -42,10 +41,7 @@ impl NodoCoordinador {
             return;
         }
 
-        let payload = match serde_json::to_string(&Eleccion { id_nodo: self.id }) {
-            Ok(s) => s,
-            Err(_) => String::new(),
-        };
+        let payload = serde_json::to_string(&Eleccion { id_nodo: self.id }).unwrap_or_default();
         for (nodo_id, handler) in &mayores {
             info!("Nodo {}: enviando Elección a nodo {}", self.id, nodo_id);
             handler.do_send(EnviarMensaje {
@@ -58,7 +54,7 @@ impl NodoCoordinador {
 
         // Timeout de elección: si no recibimos Ok en T segundos, somos líder
         let _addr = ctx.address();
-        ctx.run_later(TIMEOUT_ELECCION, move |act, _ctx| {
+        ctx.run_later(TIMEOUT_ELECCION, move |act, ctx| {
             if act.en_eleccion && !act.esperando_oks.is_empty() {
                 info!(
                     "Nodo {}: timeout de elección, {} nodos no respondieron. Me proclamo líder.",
@@ -66,7 +62,7 @@ impl NodoCoordinador {
                     act.esperando_oks.len()
                 );
                 act.esperando_oks.clear();
-                act.convertirse_en_lider(_ctx);
+                act.convertirse_en_lider(ctx);
             }
         });
     }
@@ -84,10 +80,8 @@ impl NodoCoordinador {
         if id_nodo_remitente < self.id {
             // Responder Ok al remitente con nuestra identidad
             let ok_payload = serde_json::json!({"id": self.id});
-            let ok_contenido = match serde_json::to_string(&ok_payload) {
-                Ok(s) => s,
-                Err(_) => "{}".to_string(),
-            };
+            let ok_contenido =
+                serde_json::to_string(&ok_payload).unwrap_or_else(|_| "{}".to_string());
             self.enviar_a_vecino(id_nodo_remitente, "Ok", &ok_contenido);
             // Iniciar nuestra propia elección (solo si no soy líder)
             if self.rol != RolNodo::Lider {
@@ -131,15 +125,13 @@ impl NodoCoordinador {
         }
 
         // Broadcast Coordinador a todos los vecinos
-        let payload = match serde_json::to_string(&Coordinador {
+        let payload = serde_json::to_string(&Coordinador {
             id_lider: self.id,
             addr_tcp: self.bind_addr.clone(),
             id_replica: self.id_replica,
             addr_replica: self.addr_replica.clone(),
-        }) {
-            Ok(s) => s,
-            Err(_) => String::new(),
-        };
+        })
+        .unwrap_or_default();
 
         for (nodo_id, handler) in &self.nodos_vecinos {
             info!(
@@ -169,7 +161,7 @@ impl NodoCoordinador {
             self.id, id_lider, addr_tcp, id_replica
         );
         self.id_lider = Some(id_lider);
-        self.addr_lider = Some(addr_tcp.clone());
+        self.addr_lider = Some(addr_tcp);
         self.id_replica = id_replica;
         self.addr_replica = addr_replica;
         self.rol = if id_lider == self.id {
@@ -193,19 +185,18 @@ impl NodoCoordinador {
     }
 
     pub(crate) fn recuperar_estado_global(&mut self, ctx: &mut Context<Self>) {
-        let gestor_log = match &self.gestor_log {
-            Some(addr) => addr.clone(),
-            None => {
-                warn!(
-                    "Nodo {}: GestorLog no disponible, recuperación abortada",
-                    self.id
-                );
-                return;
-            }
+        let gestor_log = if let Some(addr) = &self.gestor_log {
+            addr.clone()
+        } else {
+            warn!(
+                "Nodo {}: GestorLog no disponible, recuperación abortada",
+                self.id
+            );
+            return;
         };
 
         self.logs_recibidos_vecinos.clear();
-        self.vecinos_pendientes_log = self.nodos_vecinos.keys().cloned().collect();
+        self.vecinos_pendientes_log = self.nodos_vecinos.keys().copied().collect();
 
         info!(
             "Nodo {}: iniciando recuperación, esperando logs de {} vecinos",
@@ -224,12 +215,12 @@ impl NodoCoordinador {
 
         if self.vecinos_pendientes_log.is_empty() {
             info!("Nodo {}: sin vecinos, mergeando solo log propio", self.id);
-            let gestor_log_clone = gestor_log.clone();
+            let gestor_log_clone = gestor_log;
             actix::spawn(async move {
-                let log_propio = match gestor_log_clone.send(ObtenerLogCompleto).await {
-                    Ok(v) => v,
-                    Err(_) => Vec::new(),
-                };
+                let log_propio: Vec<EntradaLog> = gestor_log_clone
+                    .send(ObtenerLogCompleto)
+                    .await
+                    .unwrap_or_default();
                 let mergeado = merge_logs(vec![log_propio]);
                 gestor_log_clone.do_send(ImportarEntradas { entradas: mergeado });
                 info!("Recuperación completada (nodo único)");
@@ -287,12 +278,11 @@ impl NodoCoordinador {
     }
 
     pub(crate) fn aplicar_merge_logs(&mut self) {
-        let gestor_log = match &self.gestor_log {
-            Some(addr) => addr.clone(),
-            None => {
-                warn!("Nodo {}: GestorLog no disponible al aplicar merge", self.id);
-                return;
-            }
+        let gestor_log = if let Some(addr) = &self.gestor_log {
+            addr.clone()
+        } else {
+            warn!("Nodo {}: GestorLog no disponible al aplicar merge", self.id);
+            return;
         };
 
         let logs_vecinos: Vec<Vec<EntradaLog>> =
@@ -309,10 +299,10 @@ impl NodoCoordinador {
         self.vecinos_pendientes_log.clear();
 
         actix::spawn(async move {
-            let log_propio = match gestor_log.send(ObtenerLogCompleto).await {
-                Ok(v) => v,
-                Err(_) => Vec::new(),
-            };
+            let log_propio: Vec<EntradaLog> = gestor_log
+                .send(ObtenerLogCompleto)
+                .await
+                .unwrap_or_default();
 
             let mut todos = vec![log_propio];
             todos.extend(logs_vecinos);
@@ -320,7 +310,7 @@ impl NodoCoordinador {
             let mergeado = merge_logs(todos);
             let n = mergeado.len();
             gestor_log.do_send(ImportarEntradas { entradas: mergeado });
-            info!("Recuperación completada: {} entradas mergeadas", n);
+            info!("Recuperación completada: {n} entradas mergeadas");
         });
     }
 }

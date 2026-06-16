@@ -34,7 +34,7 @@ pub struct EstacionActor {
     pub(crate) slots: Vec<Addr<SlotActor>>,
     /// Estado de cada slot: `Libre` u `Ocupado(bici_id)`.
     pub(crate) estado_slots: Vec<EstadoSlot>,
-    /// Mapa de bicicletas prestadas actualmente (bici_id → InfoPrestamo).
+    /// Mapa de bicicletas prestadas actualmente (`bici_id` → `InfoPrestamo`).
     pub(crate) bicicletas_prestadas: HashMap<u32, InfoPrestamo>,
     /// Dirección del `AdministradorRed` (creado al conectar con el coordinador).
     pub(crate) addr_admin_red: Option<Addr<AdministradorRed>>,

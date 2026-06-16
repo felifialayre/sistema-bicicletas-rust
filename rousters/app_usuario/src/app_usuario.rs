@@ -1,4 +1,3 @@
-#![allow(clippy::manual_unwrap_or, clippy::manual_unwrap_or_default)]
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message, MessageResult};
 use common::{
     messages::{
@@ -9,12 +8,13 @@ use common::{
     types::{Coordenadas, InfoEstacionDisponibilidad, PrestamoActivo},
 };
 use log::info;
-use network::{CommunicationHandler, EnviarMensaje, ErrorConexion, MensajeRecibido, conectar};
+use network::{conectar, CommunicationHandler, EnviarMensaje, ErrorConexion, MensajeRecibido};
+use std::cmp::Ordering;
 use std::io::{self, Write};
 
 struct SetHandlerLider(Addr<CommunicationHandler>);
 
-impl actix::Message for SetHandlerLider {
+impl Message for SetHandlerLider {
     type Result = ();
 }
 
@@ -45,7 +45,8 @@ pub struct AppUsuario {
 }
 
 impl AppUsuario {
-    pub fn new(usuario_id: u32, nodos_coordinador: Vec<String>) -> Self {
+    /// Crea un nuevo `AppUsuario` sin conexión ni préstamo activo.
+    pub const fn new(usuario_id: u32, nodos_coordinador: Vec<String>) -> Self {
         Self {
             usuario_id,
             coordenadas: Coordenadas {
@@ -60,16 +61,15 @@ impl AppUsuario {
         }
     }
 
+    /// Envía una consulta de disponibilidad al líder si hay conexión activa.
     fn consultar_estaciones(&self) {
         if let Some(ref handler) = self.handler_lider {
-            let json = match serde_json::to_string(&ConsultarDisponibilidadCercana {
+            let json = serde_json::to_string(&ConsultarDisponibilidadCercana {
                 usuario_id: self.usuario_id,
                 coordenadas: self.coordenadas.clone(),
                 radio_km: 10.0,
-            }) {
-                Ok(s) => s,
-                Err(_) => String::new(),
-            };
+            })
+            .unwrap_or_else(|_| String::new());
             handler.do_send(EnviarMensaje {
                 tipo: "ConsultarDisponibilidadCercana".to_string(),
                 contenido: json,
@@ -85,6 +85,7 @@ impl AppUsuario {
 impl Actor for AppUsuario {
     type Context = Context<Self>;
 
+    #[allow(clippy::too_many_lines)]
     fn started(&mut self, ctx: &mut Self::Context) {
         info!(
             "AppUsuario {}: iniciando, coordenadas {:?}",
@@ -95,8 +96,8 @@ impl Actor for AppUsuario {
         let coord_addr = self.nodos_coordinador.first().cloned();
         actix::spawn(async move {
             if let Some(addr) = coord_addr {
-                info!("AppUsuario: conectando al coordinador {}", addr);
-                match network::conectar(
+                info!("AppUsuario: conectando al coordinador {addr}");
+                match conectar(
                     &addr,
                     addr_usuario.clone().recipient(),
                     addr_usuario.recipient(),
@@ -112,7 +113,7 @@ impl Actor for AppUsuario {
                         info!("AppUsuario: QuienEsLider enviado a coordinador");
                     }
                     Err(e) => {
-                        log::error!("AppUsuario: no pudo conectar al coordinador: {}", e);
+                        log::error!("AppUsuario: no pudo conectar al coordinador: {e}");
                     }
                 }
             }
@@ -122,7 +123,7 @@ impl Actor for AppUsuario {
         let user_id = self.usuario_id;
         actix::spawn(async move {
             loop {
-                println!("\n=== APP USUARIO {} ===", user_id);
+                println!("\n=== APP USUARIO {user_id} ===");
                 println!("1. Consultar estaciones cercanas");
                 println!("2. Alquilar bicicleta");
                 println!("3. Devolver bicicleta");
@@ -131,29 +132,20 @@ impl Actor for AppUsuario {
                 print!("Opción: ");
                 io::stdout().flush().ok();
 
-                let input = match leer_linea().await {
-                    Some(s) => s,
-                    None => break,
+                let Some(input) = leer_linea().await else {
+                    break;
                 };
                 let opcion = input.trim().to_string();
 
                 match opcion.as_str() {
                     "1" => {
-                        let coords = match addr.send(GetCoordenadas).await {
-                            Ok(c) => c,
-                            Err(_) => Coordenadas {
+                        let _coords: Coordenadas =
+                            addr.send(GetCoordenadas).await.unwrap_or(Coordenadas {
                                 latitud: 0.0,
                                 longitud: 0.0,
-                            },
-                        };
-                        let estaciones = match addr.send(GetEstaciones).await {
-                            Ok(v) => v,
-                            Err(_) => Vec::new(),
-                        };
-                        println!(
-                            "Coordenadas actuales: lat={}, lng={}",
-                            coords.latitud, coords.longitud
-                        );
+                            });
+                        let estaciones: Vec<InfoEstacionDisponibilidad> =
+                            addr.send(GetEstaciones).await.unwrap_or_default();
                         if estaciones.is_empty() {
                             println!("(sin estaciones en caché, consultando líder...)");
                         }
@@ -166,183 +158,61 @@ impl Actor for AppUsuario {
                             );
                             continue;
                         }
-                        let mut estaciones = match addr.send(GetEstaciones).await {
-                            Ok(v) => v,
-                            Err(_) => Vec::new(),
-                        };
-                        let coords = match addr.send(GetCoordenadas).await {
-                            Ok(c) => c,
-                            Err(_) => Coordenadas {
-                                latitud: 0.0,
-                                longitud: 0.0,
-                            },
-                        };
-                        if estaciones.is_empty() {
-                            println!("No hay estaciones disponibles. Use opción 1 primero.");
+                        let Some(est) = seleccionar_estacion_cercana(&addr).await else {
                             continue;
-                        }
-                        estaciones.sort_by(|a, b| {
-                            let da = (a.coordenadas.latitud - coords.latitud).powi(2)
-                                + (a.coordenadas.longitud - coords.longitud).powi(2);
-                            let db = (b.coordenadas.latitud - coords.latitud).powi(2)
-                                + (b.coordenadas.longitud - coords.longitud).powi(2);
-                            match da.partial_cmp(&db) {
-                                Some(ord) => ord,
-                                None => std::cmp::Ordering::Equal,
-                            }
-                        });
-                        let est = &estaciones[0];
-                        println!(
-                            "Estación más cercana: #{} ({} libres, {} ocupados) — {}",
-                            est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp
-                        );
+                        };
                         let max_slot = est.slots_libres + est.slots_ocupados - 1;
-                        print!("Ingrese slot_id (0-{}): ", max_slot);
+                        print!("Ingrese slot_id (0-{max_slot}): ");
                         io::stdout().flush().ok();
-                        let slot = match leer_linea().await {
-                            Some(s) => s,
-                            None => break,
+                        let Some(slot) = leer_linea().await else {
+                            break;
                         };
-                        let slot_id: u32 = match slot.trim().parse() {
-                            Ok(id) => id,
-                            Err(_) => 0,
-                        };
-                        let json = match serde_json::to_string(&SolicitarAlquiler {
+                        let slot_id: u32 = slot.trim().parse().unwrap_or_default();
+                        let json = serde_json::to_string(&SolicitarAlquiler {
                             usuario_id: user_id,
                             slot_id,
-                        }) {
-                            Ok(j) => j,
-                            Err(_) => String::new(),
-                        };
-                        match conectar(
-                            &est.addr_tcp,
-                            addr.clone().recipient(),
-                            addr.clone().recipient(),
-                        )
-                        .await
-                        {
-                            Ok(handler) => {
-                                handler.do_send(EnviarMensaje {
-                                    tipo: "SolicitarAlquiler".to_string(),
-                                    contenido: json,
-                                    destino: String::new(),
-                                });
-                                info!("AppUsuario: SolicitarAlquiler enviado a {}", est.addr_tcp);
-                            }
-                            Err(e) => log::error!(
-                                "AppUsuario: no pudo conectar a estación {}: {}",
-                                est.addr_tcp,
-                                e
-                            ),
-                        }
+                        })
+                        .unwrap_or_default();
+                        enviar_a_estacion(&addr, &est.addr_tcp, "SolicitarAlquiler", json).await;
                     }
                     "3" => {
                         let prestamo = addr.send(GetPrestamoInfo).await.ok().flatten();
-                        let mut estaciones = match addr.send(GetEstaciones).await {
-                            Ok(v) => v,
-                            Err(_) => Vec::new(),
-                        };
-                        let coords = match addr.send(GetCoordenadas).await {
-                            Ok(c) => c,
-                            Err(_) => Coordenadas {
-                                latitud: 0.0,
-                                longitud: 0.0,
-                            },
-                        };
-                        if estaciones.is_empty() {
-                            println!("No hay estaciones disponibles. Use opción 1 primero.");
+                        let Some(est) = seleccionar_estacion_cercana(&addr).await else {
                             continue;
-                        }
-                        estaciones.sort_by(|a, b| {
-                            let da = (a.coordenadas.latitud - coords.latitud).powi(2)
-                                + (a.coordenadas.longitud - coords.longitud).powi(2);
-                            let db = (b.coordenadas.latitud - coords.latitud).powi(2)
-                                + (b.coordenadas.longitud - coords.longitud).powi(2);
-                            match da.partial_cmp(&db) {
-                                Some(ord) => ord,
-                                None => std::cmp::Ordering::Equal,
-                            }
-                        });
-                        let est = &estaciones[0];
-                        println!(
-                            "Estación más cercana: #{} ({} libres, {} ocupados) — {}",
-                            est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp
-                        );
+                        };
                         let bici_id = if let Some((bici_id, _addr)) = prestamo {
-                            println!("Devolviendo bicicleta #{} (préstamo activo)", bici_id);
+                            println!("Devolviendo bicicleta #{bici_id} (préstamo activo)");
                             bici_id
                         } else {
                             print!("Ingrese bici_id a devolver: ");
                             io::stdout().flush().ok();
-                            let bici = match leer_linea().await {
-                                Some(s) => s,
-                                None => break,
+                            let Some(bici) = leer_linea().await else {
+                                break;
                             };
-                            match bici.trim().parse() {
-                                Ok(id) => id,
-                                Err(_) => 0,
-                            }
+                            bici.trim().parse().unwrap_or_default()
                         };
                         let max_slot = est.slots_libres + est.slots_ocupados - 1;
-                        print!("Ingrese slot_id (0-{}): ", max_slot);
+                        print!("Ingrese slot_id (0-{max_slot}): ");
                         io::stdout().flush().ok();
-                        let slot = match leer_linea().await {
-                            Some(s) => s,
-                            None => break,
+                        let Some(slot) = leer_linea().await else {
+                            break;
                         };
-                        let slot_id: u32 = match slot.trim().parse() {
-                            Ok(id) => id,
-                            Err(_) => 0,
-                        };
-                        let json = match serde_json::to_string(&SolicitarDevolucion {
+                        let slot_id: u32 = slot.trim().parse().unwrap_or_default();
+                        let json = serde_json::to_string(&SolicitarDevolucion {
                             usuario_id: user_id,
                             bici_id,
                             slot_id,
-                        }) {
-                            Ok(j) => j,
-                            Err(_) => String::new(),
-                        };
-                        match conectar(
-                            &est.addr_tcp,
-                            addr.clone().recipient(),
-                            addr.clone().recipient(),
-                        )
-                        .await
-                        {
-                            Ok(handler) => {
-                                handler.do_send(EnviarMensaje {
-                                    tipo: "SolicitarDevolucion".to_string(),
-                                    contenido: json,
-                                    destino: String::new(),
-                                });
-                                info!("AppUsuario: SolicitarDevolucion enviado a {}", est.addr_tcp);
-                            }
-                            Err(e) => log::error!(
-                                "AppUsuario: no pudo conectar a estación {}: {}",
-                                est.addr_tcp,
-                                e
-                            ),
-                        }
+                        })
+                        .unwrap_or_default();
+                        enviar_a_estacion(&addr, &est.addr_tcp, "SolicitarDevolucion", json).await;
                     }
                     "4" => {
                         println!("Ingrese nueva latitud (ej: -34.6037): ");
-                        let lat = match leer_linea().await {
-                            Some(s) => s,
-                            None => break,
-                        };
-                        let latitud: f64 = match lat.trim().parse() {
-                            Ok(l) => l,
-                            Err(_) => 0.0,
-                        };
+                        let Some(lat) = leer_linea().await else { break };
+                        let latitud: f64 = lat.trim().parse().unwrap_or(0.0);
                         println!("Ingrese nueva longitud (ej: -58.3816): ");
-                        let lng = match leer_linea().await {
-                            Some(s) => s,
-                            None => break,
-                        };
-                        let longitud: f64 = match lng.trim().parse() {
-                            Ok(l) => l,
-                            Err(_) => 0.0,
-                        };
+                        let Some(lng) = leer_linea().await else { break };
+                        let longitud: f64 = lng.trim().parse().unwrap_or(0.0);
                         addr.do_send(SetCoordenadas(Coordenadas { latitud, longitud }));
                         println!(
                             "Coordenadas actualizadas. Consulte estaciones (opción 1) para ver cambios."
@@ -358,6 +228,71 @@ impl Actor for AppUsuario {
                 }
             }
         });
+    }
+}
+
+fn ordenar_estaciones_por_distancia(
+    estaciones: &mut [InfoEstacionDisponibilidad],
+    coords: &Coordenadas,
+) {
+    estaciones.sort_by(|a, b| {
+        let da = (a.coordenadas.longitud - coords.longitud).mul_add(
+            a.coordenadas.longitud - coords.longitud,
+            (a.coordenadas.latitud - coords.latitud).powi(2),
+        );
+        let db = (b.coordenadas.longitud - coords.longitud).mul_add(
+            b.coordenadas.longitud - coords.longitud,
+            (b.coordenadas.latitud - coords.latitud).powi(2),
+        );
+        da.partial_cmp(&db)
+            .map_or(Ordering::Equal, |ord| ord)
+    });
+}
+
+async fn seleccionar_estacion_cercana(
+    addr: &Addr<AppUsuario>,
+) -> Option<InfoEstacionDisponibilidad> {
+    let mut estaciones: Vec<InfoEstacionDisponibilidad> =
+        addr.send(GetEstaciones).await.unwrap_or_default();
+    let coords = addr.send(GetCoordenadas).await.unwrap_or(Coordenadas {
+        latitud: 0.0,
+        longitud: 0.0,
+    });
+    if estaciones.is_empty() {
+        println!("No hay estaciones disponibles. Use opción 1 primero.");
+        return None;
+    }
+    ordenar_estaciones_por_distancia(&mut estaciones, &coords);
+    let est = estaciones.remove(0);
+    println!(
+        "Estación más cercana: #{} ({} libres, {} ocupados) — {}",
+        est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp
+    );
+    Some(est)
+}
+
+async fn enviar_a_estacion(
+    addr: &Addr<AppUsuario>,
+    addr_tcp: &str,
+    tipo: &str,
+    contenido: String,
+) {
+    match conectar(
+        addr_tcp,
+        addr.clone().recipient(),
+        addr.clone().recipient(),
+    )
+    .await
+    {
+        Ok(handler) => {
+            handler.do_send(EnviarMensaje {
+                tipo: tipo.to_string(),
+                contenido,
+                destino: String::new(),
+            });
+            info!("AppUsuario: {tipo} enviado a {addr_tcp}");
+        }
+        Err(e) => log::error!("AppUsuario: no pudo conectar a estación {addr_tcp}: {e}"),
     }
 }
 
@@ -377,13 +312,13 @@ async fn leer_linea() -> Option<String> {
     .flatten()
 }
 
-// ── Mensajes internos ──────────────────────────────────────
+// Mensajes internos ---------------------------------------------
 
 #[derive(Message)]
 #[rtype(result = "()")]
 struct ConsultarEstaciones;
 
-// ── Handlers ───────────────────────────────────────────────
+// Handlers ---------------------------------------------
 
 /// Inicia una consulta de estaciones cercanas al líder.
 impl Handler<ConsultarEstaciones> for AppUsuario {
@@ -451,12 +386,12 @@ impl Handler<MensajeRecibido> for AppUsuario {
                         "AppUsuario {}: líder es nodo {} en {}",
                         self.usuario_id, info.id_lider, info.addr_tcp_lider
                     );
-                    let lider_addr = info.addr_tcp_lider.clone();
+                    let lider_addr = info.addr_tcp_lider;
                     let addr_user = ctx.address();
                     let addr_user2 = addr_user.clone();
                     let coords = self.coordenadas.clone();
                     actix::spawn(async move {
-                        match network::conectar(
+                        match conectar(
                             &lider_addr,
                             addr_user.clone().recipient(),
                             addr_user.recipient(),
@@ -464,24 +399,21 @@ impl Handler<MensajeRecibido> for AppUsuario {
                         .await
                         {
                             Ok(h) => {
-                                let json =
-                                    match serde_json::to_string(&ConsultarDisponibilidadCercana {
-                                        usuario_id: 0,
-                                        coordenadas: coords,
-                                        radio_km: 10.0,
-                                    }) {
-                                        Ok(s) => s,
-                                        Err(_) => String::new(),
-                                    };
+                                let json = serde_json::to_string(&ConsultarDisponibilidadCercana {
+                                    usuario_id: 0,
+                                    coordenadas: coords,
+                                    radio_km: 10.0,
+                                })
+                                .unwrap_or_default();
                                 h.do_send(EnviarMensaje {
                                     tipo: "ConsultarDisponibilidadCercana".to_string(),
                                     contenido: json,
                                     destino: String::new(),
                                 });
                                 addr_user2.do_send(SetHandlerLider(h));
-                                info!("AppUsuario: conectado al líder en {}", lider_addr);
+                                info!("AppUsuario: conectado al líder en {lider_addr}");
                             }
-                            Err(e) => log::error!("AppUsuario: error conectando al líder: {}", e),
+                            Err(e) => log::error!("AppUsuario: error conectando al líder: {e}"),
                         }
                     });
                 }
@@ -518,17 +450,11 @@ impl Handler<MensajeRecibido> for AppUsuario {
                             self.prestamo_activo = Some(PrestamoActivo {
                                 bici_id,
                                 estacion_origen_id: 0,
-                                addr_tcp_origen: match resp.addr_tcp_estacion.clone() {
-                                    Some(v) => v,
-                                    None => String::new(),
-                                },
+                                addr_tcp_origen: resp.addr_tcp_estacion.clone().unwrap_or_default(),
                                 timestamp_inicio: timestamp_secs(),
-                                transaccion_id: match resp.transaccion_id {
-                                    Some(v) => v,
-                                    None => String::new(),
-                                },
+                                transaccion_id: resp.transaccion_id.unwrap_or_default(),
                             });
-                            println!("¡Alquiler exitoso! Bicicleta #{} alquilada.", bici_id);
+                            println!("¡Alquiler exitoso! Bicicleta #{bici_id} alquilada.");
                         } else {
                             self.prestamo_activo = None;
                             println!("Devolución exitosa. ¡Gracias!");

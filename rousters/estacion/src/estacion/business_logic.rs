@@ -49,7 +49,7 @@ impl EstacionActor {
                 let bici_id = *bici_id;
                 self.estado_slots[idx] = EstadoSlot::Libre;
                 let now = timestamp_secs();
-                let transaccion_id = format!("{}-{}-{}", usuario_id, bici_id, now);
+                let transaccion_id = format!("{usuario_id}-{bici_id}-{now}");
                 let monto_preautorizado = rand::thread_rng().gen_range(1.0..50.0);
                 self.bicicletas_prestadas.insert(
                     bici_id,
@@ -115,11 +115,10 @@ impl EstacionActor {
             },
             EstadoSlot::Libre => {
                 self.estado_slots[idx] = EstadoSlot::Ocupado(bici_id);
-                let transaccion_id = self
-                    .bicicletas_prestadas
-                    .get(&bici_id)
-                    .map(|p| p.transaccion_id.clone())
-                    .unwrap_or_else(|| format!("{}-{}-{}", usuario_id, bici_id, timestamp_secs()));
+                let transaccion_id = self.bicicletas_prestadas.get(&bici_id).map_or_else(
+                    || format!("{}-{}-{}", usuario_id, bici_id, timestamp_secs()),
+                    |p| p.transaccion_id.clone(),
+                );
                 self.bicicletas_prestadas.remove(&bici_id);
                 info!(
                     "Estación {}: bici {} devuelta por usuario {} en slot {}",
@@ -140,6 +139,8 @@ impl EstacionActor {
     /// Verifica si hay bicicletas prestadas por más de 8 horas (posible robo).
     #[allow(dead_code)]
     pub(crate) fn verificar_robos(&mut self) {
+        const OCHO_HORAS: u64 = 8u64 * 3600;
+
         let ahora = timestamp_secs();
         if ahora == 0 {
             error!(
@@ -150,8 +151,6 @@ impl EstacionActor {
             );
             return;
         }
-
-        const OCHO_HORAS: u64 = 8u64 * 3600;
 
         let robos: Vec<(u32, InfoPrestamo)> = self
             .bicicletas_prestadas

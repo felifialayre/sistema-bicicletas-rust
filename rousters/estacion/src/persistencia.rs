@@ -29,7 +29,7 @@ impl AlmacenLocal {
     /// - `Ok(AlmacenLocal)` si se pudo abrir/crear el archivo.
     /// - `Err(std::io::Error)` si falla la operación de archivo.
     pub fn new(estacion_id: u32) -> std::io::Result<Self> {
-        let ruta = PathBuf::from(format!("log_estacion_{}.jsonl", estacion_id));
+        let ruta = PathBuf::from(format!("log_estacion_{estacion_id}.jsonl"));
         let mut pendientes = HashSet::new();
 
         if ruta.exists() {
@@ -55,7 +55,7 @@ impl AlmacenLocal {
             .create(true)
             .append(true)
             .open(&self.ruta)?;
-        writeln!(archivo, "{}", linea)?;
+        writeln!(archivo, "{linea}")?;
         self.pendientes.insert(linea.to_string());
         Ok(())
     }
@@ -68,7 +68,7 @@ impl AlmacenLocal {
         self.pendientes.remove(linea);
         let mut archivo = fs::File::create(&self.ruta)?;
         for l in &self.pendientes {
-            writeln!(archivo, "{}", l)?;
+            writeln!(archivo, "{l}")?;
         }
         Ok(())
     }

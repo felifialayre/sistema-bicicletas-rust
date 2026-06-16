@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Test automatizado — Caso feliz: Detección y registro de posible robo
 #
-# 1. Modifica constantes (8h → 8s, 600s → 3s) para que el robo
+# 1. Modifica constantes (8h -> 8s, 600s -> 3s) para que el robo
 #    se dispare en segundos en vez de horas.
 # 2. Compila en release.
 # 3. Levanta banco, coordinador y estación.
@@ -14,7 +14,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-PAGOS_ADDR="${1:-127.0.0.1:6000}"
+HOST="${HOST:-127.0.0.1}"
+
+PAGOS_ADDR="${1:-${HOST}:6000}"
 COORD_PORT="${2:-9001}"
 EST_ID="${3:-1}"
 EST_SLOTS="${4:-10}"
@@ -90,10 +92,10 @@ restaurar_constantes() {
 info "Respaldando y modificando constantes para test rápido..."
 backup_constantes
 
-# OCHO_HORAS: 8*3600 → $ROBO_THRESHOLD
+# OCHO_HORAS: 8*3600 -> $ROBO_THRESHOLD
 sed -i "s/const OCHO_HORAS: u64 = 8u64 \* 3600;/const OCHO_HORAS: u64 = ${ROBO_THRESHOLD}u64;/" "$BUSINESS_RS"
 
-# INTERVALO_VERIFICACION_ROBOS: 600 → $CHECK_INTERVAL
+# INTERVALO_VERIFICACION_ROBOS: 600 -> $CHECK_INTERVAL
 sed -i "s/const INTERVALO_VERIFICACION_ROBOS: Duration = Duration::from_secs(600);/const INTERVALO_VERIFICACION_ROBOS: Duration = Duration::from_secs(${CHECK_INTERVAL});/" "$ACTOR_RS"
 
 # ── 1. Compilar ────────────────────────────────────────────────
@@ -109,15 +111,15 @@ pids+=($!)
 sleep 1
 
 # ── 3. Coordinador ────────────────────────────────────────────
-info "Iniciando NodoCoordinador 1 en 127.0.0.1:$COORD_PORT..."
-RUST_LOG=info ./target/release/nodo_coordinador 1 "127.0.0.1:$COORD_PORT" "" &
+info "Iniciando NodoCoordinador 1 en ${HOST}:$COORD_PORT..."
+RUST_LOG=info ./target/release/nodo_coordinador 1 "${HOST}:$COORD_PORT" "" &
 pids+=($!)
 sleep 2
 
 # ── 4. Estación ───────────────────────────────────────────────
-COORD_LIST="127.0.0.1:$COORD_PORT"
-info "Iniciando Estación $EST_ID en 127.0.0.1:$EST_PORT..."
-RUST_LOG=info ./target/release/estacion "$EST_ID" "$EST_SLOTS" "127.0.0.1:$EST_PORT" \
+COORD_LIST="${HOST}:$COORD_PORT"
+info "Iniciando Estación $EST_ID en ${HOST}:$EST_PORT..."
+RUST_LOG=info ./target/release/estacion "$EST_ID" "$EST_SLOTS" "${HOST}:$EST_PORT" \
     "0.01" "0.01" "$COORD_LIST" "$PAGOS_ADDR" &
 pids+=($!)
 sleep 3
@@ -125,7 +127,7 @@ sleep 3
 # ── 5. Alquiler ───────────────────────────────────────────────
 BICI_ID=$((EST_ID * 100 + SLOT_ID))
 info "Alquilando bici $BICI_ID (usuario=$USER_ID slot=$SLOT_ID)..."
-enviar_tcp "127.0.0.1" "$EST_PORT" "SolicitarAlquiler" \
+enviar_tcp "$HOST" "$EST_PORT" "SolicitarAlquiler" \
     "{\"usuario_id\":$USER_ID,\"slot_id\":$SLOT_ID}"
 sleep 2
 
@@ -167,9 +169,6 @@ if [ -f "$EST_LOG" ]; then
     info "=== Log local de estación ==="
     cat "$EST_LOG"
     echo ""
-    # Si hay entradas en el log local, significa que se persistieron
-    # (Store-and-Forward). En el caso feliz con conexión, esto es
-    # opcional — la operación se envía al coordinador directamente.
     ENTRIAS=$(wc -l < "$EST_LOG")
     pass "Log local de estación con $ENTRIAS entrada(s) persistidas"
 fi

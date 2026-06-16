@@ -16,7 +16,7 @@ impl GestorConsultasApp {
     ///
     /// # Arguments
     /// - `addr_gestor_registro`: dirección del `GestorRegistro` para delegar búsquedas.
-    pub fn new(addr_gestor_registro: Addr<GestorRegistro>) -> Self {
+    pub const fn new(addr_gestor_registro: Addr<GestorRegistro>) -> Self {
         Self {
             addr_gestor_registro,
         }
@@ -39,12 +39,9 @@ impl Handler<ConsultarDisponibilidadCercana> for GestorConsultasApp {
         let addr_registro = self.addr_gestor_registro.clone();
 
         Box::pin(async move {
-            match addr_registro.send(msg).await {
-                Ok(respuesta) => respuesta,
-                Err(_) => RespuestaDisponibilidadCercana {
-                    estaciones: Vec::new(),
-                },
-            }
+            (addr_registro.send(msg).await).unwrap_or_else(|_| RespuestaDisponibilidadCercana {
+                estaciones: Vec::new(),
+            })
         })
     }
 }

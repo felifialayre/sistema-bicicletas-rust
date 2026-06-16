@@ -38,17 +38,14 @@ async fn main() {
     const ARG_COORDINADORES: usize = 6;
     const ARG_BANCO: usize = 7;
 
-    env_logger::init();
+    env_logger::builder().format_target(false).init();
     let args: Vec<String> = env::args().collect();
 
     let estacion_id: u32 = parse_arg(&args[ARG_ESTACION_ID], "estacion_id");
     let cant_slots: u32 = parse_arg(&args[ARG_CANT_SLOTS], "cant_slots");
 
     if !(MIN_SLOTS..=MAX_SLOTS).contains(&cant_slots) {
-        eprintln!(
-            "Error: cantidad de slots debe estar entre 10 y 20 (recibido: {})",
-            cant_slots
-        );
+        eprintln!("Error: cantidad de slots debe estar entre 10 y 20 (recibido: {cant_slots})");
         std::process::exit(1);
     }
 
@@ -58,10 +55,7 @@ async fn main() {
     let coordinadores_str = &args[ARG_COORDINADORES];
     let addr_banco = &args[ARG_BANCO];
 
-    info!(
-        "Estacion {} iniciando en {} con {} slots",
-        estacion_id, bind_addr, cant_slots
-    );
+    info!("Estacion {estacion_id} iniciando en {bind_addr} con {cant_slots} slots");
 
     let mut coordinadores: Vec<String> = Vec::new();
     for addr in coordinadores_str.split(',') {
@@ -73,10 +67,10 @@ async fn main() {
     let estacion = EstacionActor::new(
         estacion_id,
         cant_slots,
-        bind_addr.to_string(),
+        bind_addr.clone(),
         Coordenadas { latitud, longitud },
         coordinadores,
-        addr_banco.to_string(),
+        addr_banco.clone(),
     );
     let addr = estacion.start();
 
@@ -84,20 +78,19 @@ async fn main() {
     let addr_menu = addr.clone();
     actix::spawn(async move {
         println!();
-        println!("=== ESTACION {} - MENU INTERACTIVO ===", estacion_id);
+        println!("=== ESTACION {estacion_id} - MENU INTERACTIVO ===");
         println!("(Los logs de operaciones se muestran arriba)");
         loop {
             println!();
-            println!("--- Menu Estacion {} ---", estacion_id);
+            println!("--- Menu Estacion {estacion_id} ---");
             println!("1. Mostrar estado");
             println!("2. Mostrar estado de red");
             println!("3. Simular desconexion de red");
             println!("4. Reconectar");
             println!("5. Salir");
 
-            let input = match leer_linea().await {
-                Some(s) => s,
-                None => break,
+            let Some(input) = leer_linea().await else {
+                break;
             };
 
             match input.trim() {
@@ -130,8 +123,8 @@ async fn main() {
 
     // Main future: esperar ctrl+c
     if let Err(e) = tokio::signal::ctrl_c().await {
-        eprintln!("Error configurando signal handler: {}", e);
+        eprintln!("Error configurando signal handler: {e}");
         std::process::exit(1);
     }
-    info!("Estacion {} finalizando", estacion_id);
+    info!("Estacion {estacion_id} finalizando");
 }

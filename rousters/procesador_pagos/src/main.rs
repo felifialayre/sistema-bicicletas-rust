@@ -13,16 +13,16 @@ use std::env;
 
 #[actix_rt::main]
 async fn main() {
-    env_logger::init();
     const ARG_BIND_ADDR: usize = 1;
+    env_logger::builder().format_target(false).init();
 
     let args: Vec<String> = env::args().collect();
 
     let bind_addr = &args[ARG_BIND_ADDR];
 
-    info!("ProcesadorPagos iniciando en {}", bind_addr);
+    info!("ProcesadorPagos iniciando en {bind_addr}");
 
-    let pagos = ProcesadorPagos::new(bind_addr.to_string());
+    let pagos = ProcesadorPagos::new(bind_addr.clone());
     let _addr = pagos.start();
 
     let _ = tokio::signal::ctrl_c().await;

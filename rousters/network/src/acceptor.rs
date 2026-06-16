@@ -17,7 +17,8 @@ pub struct Acceptor {
 }
 
 impl Acceptor {
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         bind_addr: String,
         dir_invocador: Recipient<MensajeRecibido>,
         notificar_error: Recipient<ErrorConexion>,
