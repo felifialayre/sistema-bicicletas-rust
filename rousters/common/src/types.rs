@@ -239,7 +239,6 @@ pub struct PrestamoActivo {
 /// Operación pendiente de ser registrada en el log global (modo offline).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OperacionPendiente {
-    pub operacion_id: u32,
     pub nueva_entrada: EntradaLog,
     pub reintentos: u32,
 }

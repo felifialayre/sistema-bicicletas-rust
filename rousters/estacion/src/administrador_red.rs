@@ -274,7 +274,6 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                             return;
                         }
                         self.cola_pendientes.push_back(OperacionPendiente {
-                            operacion_id: 0,
                             nueva_entrada: operacion.a_entrada(self.id_estacion),
                             reintentos: 0,
                         });
@@ -326,7 +325,6 @@ impl Handler<RegistrarRobo> for AdministradorRed {
         );
 
         self.cola_pendientes.push_back(OperacionPendiente {
-            operacion_id: 0,
             nueva_entrada: msg.entrada,
             reintentos: 0,
         });
@@ -360,7 +358,6 @@ impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
             // Modo offline: encolar directamente, saltando preautorización
             info!("AdministradorRed: modo offline, encolando alquiler bici {} sin preautorizar", msg.bici_id);
             self.cola_pendientes.push_back(OperacionPendiente {
-                operacion_id: 0,
                 nueva_entrada: OperacionEnCurso::Alquiler(msg).a_entrada(self.id_estacion),
                 reintentos: 0,
             });
@@ -397,7 +394,6 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
                 reintentos: 0,
             });
             self.cola_pendientes.push_back(OperacionPendiente {
-                operacion_id: 0,
                 nueva_entrada: OperacionEnCurso::Devolucion(msg).a_entrada(self.id_estacion),
                 reintentos: 0,
             });

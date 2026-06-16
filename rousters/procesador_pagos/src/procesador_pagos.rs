@@ -114,11 +114,23 @@ impl ProcesadorPagos {
                 }
             },
             None => {
-                info!("Banco: transacción {} no encontrada para cobro", tid);
+                info!("Banco: transacción {} no encontrada, auto-creando como cobrada (offline)", tid);
+                let ahora = timestamp_secs();
+                self.transacciones.insert(tid.clone(), Transaccion {
+                    transaccion_id: tid.clone(),
+                    usuario_id: 0,
+                    bici_id: 0,
+                    estacion_origen_id: msg.estacion_destino_id,
+                    monto_preautorizado: msg.monto_final,
+                    estado: EstadoTransaccion::Cobrada,
+                    timestamp_preautorizacion: ahora,
+                    monto_cobrado: Some(msg.monto_final),
+                    timestamp_cobro: Some(ahora),
+                });
                 RespuestaPago {
                     transaccion_id: tid,
-                    exito: false,
-                    mensaje: "Transacción no encontrada".to_string(),
+                    exito: true,
+                    mensaje: "Cobro exitoso (auto-creada)".to_string(),
                 }
             }
         }
