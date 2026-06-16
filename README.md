@@ -1012,7 +1012,7 @@ La estación destino conoce la estación origen porque el usuario la informa al 
 
 Vista de despliegue del sistema: cada proceso independiente, los actores internos y los protocolos de transporte usados en cada conexión.
 
-![Diagrama de Despliegue](./docs/diagrama_despliegue.jpg)
+![Diagrama de Despliegue](./docs/diagrama_despliegue.png)
 
 ### Diagrama de Entidades
 
