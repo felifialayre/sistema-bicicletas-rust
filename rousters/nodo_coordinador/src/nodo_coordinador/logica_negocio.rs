@@ -109,6 +109,7 @@ impl NodoCoordinador {
         self.en_eleccion = false;
         self.esperando_oks.clear();
         self.ajustar_heartbeat(ctx); // líder → no envía heartbeats
+        self.ajustar_lock_timeout(ctx); // líder → verifica locks huérfanos
 
         // designación de réplica (2ndo mayor ID)
         self.id_replica = self.nodos_vecinos.keys().max().copied();
@@ -172,6 +173,7 @@ impl NodoCoordinador {
         self.en_eleccion = false;
         self.esperando_oks.clear();
         self.ajustar_heartbeat(ctx); // ajusta heartbeats según nuevo rol
+        self.ajustar_lock_timeout(ctx); // ajusta verificación de locks según nuevo rol
     }
 
     fn enviar_a_vecino(&self, nodo_id: u32, tipo: &str, contenido: &str) {

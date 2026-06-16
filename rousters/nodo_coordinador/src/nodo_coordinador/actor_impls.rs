@@ -21,10 +21,10 @@ const DEMORA_INICIO_ELECCION_S: u64 = 2;
 const DEMORA_MERGE_S: u64 = 5;
 const ELECCION_RETRASO_MS: u64 = 100;
 
-use super::{IniciarEleccion, NodoCoordinador, NotificarFalloNodo};
+use super::{IniciarEleccion, LockOtorgadoPorTimeout, NodoCoordinador, NotificarFalloNodo};
 use crate::gestor_log::{
     ForzarLiberacion, ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoLiberacion,
-    ResultadoOtorgar,
+    ResultadoOtorgar, ResultadoVerificacionLock,
 };
 use crate::gestor_registro::ActualizarEstado;
 
@@ -441,7 +441,24 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         eid
                     );
                     if let Some(ref gestor_log) = self.gestor_log {
-                        gestor_log.do_send(ForzarLiberacion { estacion_id: eid });
+                        let gl = gestor_log.clone();
+                        let addr = ctx.address();
+                        actix::spawn(async move {
+                            match gl.send(ForzarLiberacion { estacion_id: eid }).await {
+                                Ok(ResultadoVerificacionLock::ExpiradoConSiguiente {
+                                    estacion_id,
+                                    operacion_id,
+                                    estado,
+                                }) => {
+                                    addr.do_send(LockOtorgadoPorTimeout {
+                                        estacion_id,
+                                        operacion_id,
+                                        estado,
+                                    });
+                                }
+                                _ => {}
+                            }
+                        });
                     }
                 } else {
                     warn!(
@@ -626,7 +643,40 @@ impl Handler<IniciarEleccion> for NodoCoordinador {
 impl Handler<NotificarFalloNodo> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: NotificarFalloNodo, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, _msg: NotificarFalloNodo, _ctx: &mut Context<Self>) {}
+}
+
+/// Procesa el otorgamiento automático del lock a una estación tras un timeout.
+impl Handler<LockOtorgadoPorTimeout> for NodoCoordinador {
+    type Result = ();
+
+    fn handle(&mut self, msg: LockOtorgadoPorTimeout, _ctx: &mut Context<Self>) {
+        // Buscar el handler TCP de la estación
+        for (handler, &sid) in &self.estaciones_conectadas {
+            if sid == msg.estacion_id {
+                let json = serde_json::to_string(&RespuestaLockLog {
+                    operacion_id: msg.operacion_id,
+                    otorgado: true,
+                    estado_actual: msg.estado,
+                })
+                .unwrap_or_default();
+                handler.do_send(EnviarMensaje {
+                    tipo: "RespuestaLockLog".to_string(),
+                    contenido: json,
+                    destino: String::new(),
+                });
+                info!(
+                    "Nodo {}: notificada estación {} de lock otorgado por timeout",
+                    self.id, msg.estacion_id
+                );
+                return;
+            }
+        }
+        warn!(
+            "Nodo {}: no se encontró handler TCP para estación {} al otorgar lock por timeout",
+            self.id, msg.estacion_id
+        );
+    }
 }
 
 /// Inicia el proceso de recuperación de estado global post-elección Bully.

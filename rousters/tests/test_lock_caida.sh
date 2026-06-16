@@ -7,7 +7,7 @@
 # 3. Estación A toma el lock (PedirLockLog → otorgado=true).
 # 4. Estación B pide el lock → queda encolada (otorgado=false).
 # 5. Se envía ForzarLiberacionLock (simula timeout por caída de A).
-# 6. B reintenta → obtiene el lock con el snapshot limpio.
+# 6. B recibe auto-grant del lock (RespuestaLockLog notificado por el coordinador).
 # 7. A intenta liberar con su operación vieja → la liberación se ignora.
 # 8. B libera con cambios → LockLiberado exito=true, entrada persistida.
 # 9. Verifica:
@@ -69,11 +69,10 @@ sleep 2
 # ── 4. Conversación TCP: caída y recuperación ──────────────────
 OP_A_ID="test-caida-A-$(date +%s)-$$"
 OP_B_ID="test-caida-B-$(date +%s)-$$"
-OP_B2_ID="test-caida-B2-$(date +%s)-$$"
 TS=1000
 
 cat > "/tmp/test_lock_caida_$$.py" << 'PYEOF'
-import socket, json, sys
+import socket, json, sys, time
 
 host = sys.argv[1]
 port = int(sys.argv[2])
@@ -83,8 +82,7 @@ user = int(sys.argv[5])
 bici = int(sys.argv[6])
 op_a = sys.argv[7]
 op_b = sys.argv[8]
-op_b2 = sys.argv[9]
-ts = int(sys.argv[10])
+ts = int(sys.argv[9])
 
 def conectar():
     s = socket.socket()
@@ -134,28 +132,17 @@ enviar(s_a, "ForzarLiberacionLock", "{}")
 print("  OK: ForzarLiberacionLock enviado al coordinador")
 
 # ════════════════════════════════════════════════════════════
-# FASE 4: B reintenta → obtiene el lock
+# FASE 4: B recibe el lock automáticamente (auto-grant tras ForzarLiberacion)
+#         El coordinador le envía RespuestaLockLog a B con la operacion_id
+#         que tenía encolada (op_b, no op_b2).
 # ════════════════════════════════════════════════════════════
-print("--- FASE 4: B reintenta con nueva operación ---")
-envio = json.dumps({"estacion_id": est_b, "operacion_id": op_b2})
-enviar(s_b, "PedirLockLog", envio)
+print("--- FASE 4: B recibe notificación de lock (auto-grant) ---")
+time.sleep(0.2)  # esperar a que el async handler complete
 tipo, resp = parsear_resp(recibir(s_b))
 assert tipo == "RespuestaLockLog"
-print(f"  B reintenta: otorgado={resp['otorgado']}")
-
-if resp["otorgado"]:
-    print(f"  OK: B obtuvo el lock tras la caída de A")
-    b_otorgado = True
-else:
-    print(f"  AVISO: B no obtuvo el lock directamente; reintenta de nuevo...")
-    envio = json.dumps({"estacion_id": est_b, "operacion_id": op_b2 + "-retry"})
-    enviar(s_b, "PedirLockLog", envio)
-    tipo, resp = parsear_resp(recibir(s_b))
-    assert tipo == "RespuestaLockLog"
-    assert resp["otorgado"] is True, f"B debería obtener el lock tras reintentar"
-    print(f"  OK: B obtuvo el lock al segundo reintento")
-    b_otorgado = True
-    op_b2 = op_b2 + "-retry"
+assert resp["otorgado"] is True
+op_b_real = resp["operacion_id"]
+print(f"  OK: B recibió el lock (otorgado=true, op={op_b_real})")
 
 # ════════════════════════════════════════════════════════════
 # FASE 5: A intenta liberar con su operación vieja (recuperación)
@@ -197,11 +184,11 @@ print(f"  A libera: tipo={tipo}, exito={resp.get('exito')}")
 s_a.close()
 
 # ════════════════════════════════════════════════════════════
-# FASE 6: B libera el lock con cambios
+# FASE 6: B libera el lock con cambios (usa la operacion_id real: op_b)
 # ════════════════════════════════════════════════════════════
-print("--- FASE 6: B libera el lock con cambios ---")
+print("--- FASE 6: B libera el lock con cambios (op={op_b_real}) ---")
 entrada_b = {
-    "operacion_id": op_b2,
+    "operacion_id": op_b_real,
     "tipo": "Devolucion",
     "bici_id": bici,
     "usuario_id": user,
@@ -220,7 +207,7 @@ estado_b = {
 }
 liberar_b = json.dumps({
     "estacion_id": est_b,
-    "operacion_id": op_b2,
+    "operacion_id": op_b_real,
     "estado_actualizado": json.loads(json.dumps(estado_b)),
     "nueva_entrada": entrada_b,
 })
@@ -228,7 +215,7 @@ enviar(s_b, "LiberarLockLog", liberar_b)
 tipo, resp = parsear_resp(recibir(s_b))
 assert tipo == "LockLiberado"
 assert resp["exito"] is True
-print(f"  OK: B liberó el lock (LockLiberado exito=true, op={op_b2})")
+print(f"  OK: B liberó el lock (LockLiberado exito=true, op={op_b_real})")
 s_b.close()
 
 print("\n=== CONVERSACIÓN COMPLETADA ===")
@@ -237,7 +224,7 @@ PYEOF
 info "Ejecutando conversación caída+recuperación (A=est$EST_A_ID B=est$EST_B_ID)..."
 if python3 "/tmp/test_lock_caida_$$.py" \
     "127.0.0.1" "$COORD_PORT" "$EST_A_ID" "$EST_B_ID" "$USER_ID" "$BICI_ID" \
-    "$OP_A_ID" "$OP_B_ID" "$OP_B2_ID" "$TS" 2>&1
+    "$OP_A_ID" "$OP_B_ID" "$TS" 2>&1
 then
     pass "Conversación caída+recuperación completada"
 else
@@ -261,11 +248,11 @@ else
         fail "Entrada de A (op=$OP_A_ID) apareció en el log — debería estar descartada"
     fi
 
-    ENTRIAS_B=$(grep -c "$OP_B2_ID" "$COORD_LOG" 2>/dev/null || true)
+    ENTRIAS_B=$(grep -c "$OP_B_ID" "$COORD_LOG" 2>/dev/null || true)
     if [ "$ENTRIAS_B" -ge 1 ]; then
-        pass "Entrada de B (op=$OP_B2_ID) persistida en log ($ENTRIAS_B ocurrencia(s))"
+        pass "Entrada de B (op=$OP_B_ID) persistida en log ($ENTRIAS_B ocurrencia(s))"
     else
-        fail "No se encontró entrada de B (op=$OP_B2_ID) en el log"
+        fail "No se encontró entrada de B (op=$OP_B_ID) en el log"
     fi
 fi
 
@@ -274,7 +261,7 @@ echo "════════════════════════�
 echo "  Caso de Falla — Resumen"
 echo "═══════════════════════════════════════════"
 echo "  Estación A (cayó):  id=$EST_A_ID op=$OP_A_ID"
-echo "  Estación B (ok):    id=$EST_B_ID op=$OP_B2_ID"
+echo "  Estación B (ok):    id=$EST_B_ID op=$OP_B_ID (auto-granted tras ForzarLiberacion)"
 echo "  ForzarLiberacion:   enviado en FASE 3"
 echo "  Entradas A en log:  ${ENTRIAS_A:-0} (debe ser 0)"
 echo "  Entradas B en log:  ${ENTRIAS_B:-0} (debe ser >=1)"

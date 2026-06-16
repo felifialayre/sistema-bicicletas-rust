@@ -18,11 +18,13 @@ use std::time::{Duration, Instant};
 
 pub const T_HEARTBEAT: Duration = Duration::from_secs(1);
 pub const T_HEARTBEAT_MAX: Duration = Duration::from_secs(3);
+pub const T_LOCK_MAX: Duration = Duration::from_secs(30);
+pub const LOCK_TIMEOUT_INTERVAL: Duration = Duration::from_secs(10);
 pub const ELECCION_RETRASO_INICIAL_MS: u64 = 50;
 
 use crate::gestor_consultas_app::GestorConsultasApp;
 use crate::gestor_lider::GestorLider;
-use crate::gestor_log::GestorLog;
+use crate::gestor_log::{GestorLog, ResultadoVerificacionLock, VerificarLockExpirado};
 use crate::gestor_registro::GestorRegistro;
 
 /// Mensaje interno para iniciar una elección Bully.
@@ -36,6 +38,16 @@ pub struct IniciarEleccion;
 #[allow(dead_code)]
 pub struct NotificarFalloNodo {
     pub nodo_id: u32,
+}
+
+/// Mensaje interno para notificar a una estación que se le otorgó el lock
+/// tras el timeout de la estación anterior.
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct LockOtorgadoPorTimeout {
+    pub estacion_id: u32,
+    pub operacion_id: String,
+    pub estado: std::collections::HashMap<u32, common::types::EstadoBici>,
 }
 
 /// Fachada del nodo coordinador.
@@ -85,6 +97,8 @@ pub struct NodoCoordinador {
 
     /// Handle del intervalo de heartbeat (para cancelarlo).
     heartbeat_handle: Option<SpawnHandle>,
+    /// Handle del intervalo de verificación de locks huérfanos.
+    lock_timeout_handle: Option<SpawnHandle>,
     /// Última vez que se recibió un Pong del líder.
     ultimo_pong: Instant,
 }
@@ -134,6 +148,7 @@ impl NodoCoordinador {
             esperando_oks: HashSet::new(),
             estaciones_conectadas: HashMap::new(),
             heartbeat_handle: None,
+            lock_timeout_handle: None,
             ultimo_pong: Instant::now(),
         }
     }
@@ -200,5 +215,55 @@ impl NodoCoordinador {
             },
         );
         self.heartbeat_handle = Some(handle);
+    }
+
+    pub(crate) fn ajustar_lock_timeout(&mut self, ctx: &mut actix::Context<Self>) {
+        if let Some(handle) = self.lock_timeout_handle.take() {
+            ctx.cancel_future(handle);
+        }
+        if self.rol != RolNodo::Lider {
+            return;
+        }
+        info!(
+            "Nodo {}: iniciando verificación de locks huérfanos cada {:?}",
+            self.id, LOCK_TIMEOUT_INTERVAL
+        );
+        let id = self.id;
+        let handle = ctx.run_interval(LOCK_TIMEOUT_INTERVAL, move |act, ctx| {
+            if act.rol != RolNodo::Lider {
+                return;
+            }
+            let Some(ref gestor_log) = act.gestor_log else {
+                return;
+            };
+            let addr = ctx.address();
+            let gestor_log = gestor_log.clone();
+            actix::spawn(async move {
+                match gestor_log
+                    .send(VerificarLockExpirado {
+                        timeout_segundos: T_LOCK_MAX.as_secs(),
+                    })
+                    .await
+                {
+                    Ok(ResultadoVerificacionLock::ExpiradoConSiguiente {
+                        estacion_id,
+                        operacion_id,
+                        estado,
+                    }) => {
+                        info!("Nodo {id}: lock expirado, notificando a estación {estacion_id}");
+                        addr.do_send(LockOtorgadoPorTimeout {
+                            estacion_id,
+                            operacion_id,
+                            estado,
+                        });
+                    }
+                    Ok(ResultadoVerificacionLock::ExpiradoSinCola) => {
+                        info!("Nodo {id}: lock expirado, cola vacía, lock liberado");
+                    }
+                    _ => {}
+                }
+            });
+        });
+        self.lock_timeout_handle = Some(handle);
     }
 }

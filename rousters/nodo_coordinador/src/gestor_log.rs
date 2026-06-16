@@ -60,9 +60,33 @@ pub struct ImportarEntradas {
 
 /// Solicitud para forzar la liberación del lock (cuando una estación cae).
 #[derive(Message)]
-#[rtype(result = "()")]
+#[rtype(result = "ResultadoVerificacionLock")]
 pub struct ForzarLiberacion {
     pub estacion_id: u32,
+}
+
+/// Resultado de la verificación de lock expirado por timeout.
+#[derive(Debug, Clone)]
+pub enum ResultadoVerificacionLock {
+    /// El lock sigue vigente (no ha expirado).
+    Vigente,
+    /// El lock expiró y no había cola, queda libre.
+    ExpiradoSinCola,
+    /// El lock expiró y se otorgó automáticamente al siguiente en cola.
+    ExpiradoConSiguiente {
+        estacion_id: u32,
+        operacion_id: String,
+        estado: HashMap<u32, EstadoBici>,
+    },
+}
+
+/// Verifica si el lock actual ha expirado por timeout.
+/// El líder invoca esto periódicamente para detectar estaciones
+/// que cayeron mientras sostenían el lock.
+#[derive(Message)]
+#[rtype(result = "ResultadoVerificacionLock")]
+pub struct VerificarLockExpirado {
+    pub timeout_segundos: u64,
 }
 
 /// Sub-actor del `NodoCoordinador` responsable del lock distribuido
@@ -249,39 +273,93 @@ impl Handler<ImportarEntradas> for GestorLog {
 
 /// Fuerza la liberación del lock si la estación indicada lo posee.
 /// Se usa cuando una estación cae y nunca libera el lock.
-/// Libera el lock y remueve las entradas en cola de la estación caída,
-/// pero NO otorga el lock automáticamente al siguiente — la próxima
-/// estación debe solicitarlo explícitamente.
+/// Libera el lock, remueve las entradas en cola de la estación caída,
+/// y auto-otorga al siguiente en cola si lo hay.
 impl Handler<ForzarLiberacion> for GestorLog {
-    type Result = ();
+    type Result = MessageResult<ForzarLiberacion>;
 
-    fn handle(&mut self, msg: ForzarLiberacion, _: &mut Context<Self>) {
-        let liberado = match &self.lock_holder {
+    fn handle(&mut self, msg: ForzarLiberacion, _: &mut Context<Self>) -> Self::Result {
+        match &self.lock_holder {
             Some(holder) if holder.estacion_id == msg.estacion_id => {
                 info!(
                     "GestorLog: forzando liberación de lock de estación {} (op {})",
                     msg.estacion_id, holder.operacion_id
                 );
                 self.lock_holder = None;
-                true
             }
             _ => {
                 info!(
                     "GestorLog: estación {} no posee el lock, ignorando liberación forzada",
                     msg.estacion_id
                 );
-                false
+                return MessageResult(ResultadoVerificacionLock::Vigente);
             }
+        }
+
+        let prev_len = self.cola_espera.len();
+        self.cola_espera.retain(|(eid, _)| *eid != msg.estacion_id);
+        let removidas = prev_len - self.cola_espera.len();
+        info!(
+            "GestorLog: lock libre tras liberación forzada (removidas {removidas} entradas de estación {} de la cola)",
+            msg.estacion_id
+        );
+
+        match self.cola_espera.pop_front() {
+            None => {
+                info!("GestorLog: cola vacía tras liberación forzada, lock libre");
+                MessageResult(ResultadoVerificacionLock::ExpiradoSinCola)
+            }
+            Some((estacion_id, operacion_id)) => {
+                let estado = self.otorgar_a(estacion_id, operacion_id.clone());
+                info!(
+                    "GestorLog: liberación forzada — otorgando lock al siguiente: estación {estacion_id} (op {operacion_id})"
+                );
+                MessageResult(ResultadoVerificacionLock::ExpiradoConSiguiente {
+                    estacion_id,
+                    operacion_id,
+                    estado,
+                })
+            }
+        }
+    }
+}
+
+/// Verifica si el lock ha expirado por timeout y lo libera automáticamente.
+impl Handler<VerificarLockExpirado> for GestorLog {
+    type Result = MessageResult<VerificarLockExpirado>;
+
+    fn handle(&mut self, msg: VerificarLockExpirado, _: &mut Context<Self>) -> Self::Result {
+        let Some(holder) = &self.lock_holder else {
+            return MessageResult(ResultadoVerificacionLock::Vigente);
         };
 
-        if liberado {
-            let prev_len = self.cola_espera.len();
-            self.cola_espera.retain(|(eid, _)| *eid != msg.estacion_id);
-            let removidas = prev_len - self.cola_espera.len();
-            info!(
-                "GestorLog: lock libre tras liberación forzada (removidas {removidas} entradas de estación {} de la cola)",
-                msg.estacion_id
-            );
+        let ahora = timestamp_secs();
+        if ahora <= holder.timestamp_otorgado + msg.timeout_segundos {
+            return MessageResult(ResultadoVerificacionLock::Vigente);
+        }
+
+        info!(
+            "GestorLog: lock expirado por timeout — estación {} (op {}) lleva más de {}s con el lock",
+            holder.estacion_id, holder.operacion_id, msg.timeout_segundos
+        );
+
+        match self.cola_espera.pop_front() {
+            None => {
+                self.lock_holder = None;
+                info!("GestorLog: lock liberado por timeout, cola vacía");
+                MessageResult(ResultadoVerificacionLock::ExpiradoSinCola)
+            }
+            Some((estacion_id, operacion_id)) => {
+                let estado = self.otorgar_a(estacion_id, operacion_id.clone());
+                info!(
+                    "GestorLog: lock liberado por timeout, otorgado al siguiente: estación {estacion_id} (op {operacion_id})"
+                );
+                MessageResult(ResultadoVerificacionLock::ExpiradoConSiguiente {
+                    estacion_id,
+                    operacion_id,
+                    estado,
+                })
+            }
         }
     }
 }
