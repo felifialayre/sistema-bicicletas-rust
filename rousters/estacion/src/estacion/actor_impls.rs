@@ -370,6 +370,7 @@ impl EstacionActor {
                         bici: req.bici_id,
                         slot: req.slot_id,
                         transaccion_id: res.transaccion_id.clone().unwrap_or_default(),
+                        monto_final: res.monto.unwrap_or(1500.0),
                     });
                 }
                 self.notificar_estado_al_coordinador();

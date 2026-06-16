@@ -115,21 +115,32 @@ impl EstacionActor {
             },
             EstadoSlot::Libre => {
                 self.estado_slots[idx] = EstadoSlot::Ocupado(bici_id);
+                let ahora = timestamp_secs();
                 let transaccion_id = self.bicicletas_prestadas.get(&bici_id).map_or_else(
-                    || format!("{}-{}-{}", usuario_id, bici_id, timestamp_secs()),
+                    || format!("{}-{}-{}", usuario_id, bici_id, ahora),
                     |p| p.transaccion_id.clone(),
+                );
+                let monto = self.bicicletas_prestadas.get(&bici_id).map_or_else(
+                    || {
+                        info!("Estación {}: bici {} sin registro de alquiler, cobrando monto fijo 1500", self.id, bici_id);
+                        1500.0
+                    },
+                    |p| {
+                        let horas = ((ahora.saturating_sub(p.timestamp_inicio) as f64) / 3600.0).ceil();
+                        (horas * 1000.0).max(1000.0)
+                    },
                 );
                 self.bicicletas_prestadas.remove(&bici_id);
                 info!(
-                    "Estación {}: bici {} devuelta por usuario {} en slot {}",
-                    self.id, bici_id, usuario_id, slot_id
+                    "Estación {}: bici {} devuelta por usuario {} en slot {}, monto=${:.0}",
+                    self.id, bici_id, usuario_id, slot_id, monto
                 );
                 RespuestaOperacion {
                     exito: true,
                     mensaje: "Devolución exitosa".to_string(),
                     bici_id: None,
                     transaccion_id: Some(transaccion_id),
-                    monto: Some(0.0),
+                    monto: Some(monto),
                     addr_tcp_estacion: None,
                 }
             }

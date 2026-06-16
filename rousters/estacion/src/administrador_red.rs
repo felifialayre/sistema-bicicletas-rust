@@ -54,6 +54,7 @@ pub struct SolicitarDevolucionCompleto {
     pub bici: u32,
     pub slot: u32,
     pub transaccion_id: String,
+    pub monto_final: f64,
 }
 
 #[derive(Message)]
@@ -99,7 +100,7 @@ impl OperacionEnCurso {
                 usuario_id: m.usuario,
                 estacion_id,
                 timestamp: timestamp_secs(),
-                monto: Some(0.0),
+                monto: Some(m.monto_final),
             },
         }
     }
@@ -489,7 +490,7 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
         if self.conectado_banco && self.handler_banco.is_some() {
             let json = serde_json::to_string(&CobrarPago {
                 transaccion_id: 0,
-                monto_final: 0.0,
+                monto_final: msg.monto_final,
                 estacion_destino_id: self.id_estacion,
                 timestamp_devolucion: timestamp_secs(),
             })
@@ -504,7 +505,7 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
             );
             self.cola_cobros.push_back(CobroPendiente {
                 transaccion_id: 0,
-                monto_final: 0.0,
+                monto_final: msg.monto_final,
                 reintentos: 0,
             });
             self.cola_pendientes.push_back(OperacionPendiente {
