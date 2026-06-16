@@ -12,7 +12,6 @@ use std::path::PathBuf;
 /// Mantiene un conjunto en memoria de las líneas ya escritas para evitar
 /// duplicados dentro de una misma sesión.
 pub struct AlmacenLocal {
-    estacion_id: u32,
     ruta: PathBuf,
     pendientes: HashSet<String>,
 }
@@ -30,7 +29,7 @@ impl AlmacenLocal {
     /// - `Ok(AlmacenLocal)` si se pudo abrir/crear el archivo.
     /// - `Err(std::io::Error)` si falla la operación de archivo.
     pub fn new(estacion_id: u32) -> std::io::Result<Self> {
-        let ruta = PathBuf::from(format!("log_estacion_{}.jsonl", estacion_id));
+        let ruta = PathBuf::from(format!("log_estacion_{estacion_id}.jsonl"));
         let mut pendientes = HashSet::new();
 
         if ruta.exists() {
@@ -40,11 +39,7 @@ impl AlmacenLocal {
             }
         }
 
-        Ok(Self {
-            estacion_id,
-            ruta,
-            pendientes,
-        })
+        Ok(Self { ruta, pendientes })
     }
 
     /// Agrega una línea al archivo de log local.
@@ -60,20 +55,29 @@ impl AlmacenLocal {
             .create(true)
             .append(true)
             .open(&self.ruta)?;
-        writeln!(archivo, "{}", linea)?;
+        writeln!(archivo, "{linea}")?;
         self.pendientes.insert(linea.to_string());
         Ok(())
     }
 
+    /// Devuelve una copia de todas las líneas pendientes almacenadas en memoria.
     pub fn obtener_pendientes(&self) -> Vec<String> {
         self.pendientes.iter().cloned().collect()
     }
 
+    /// Elimina una línea del conjunto de pendientes y reescribe el archivo en disco.
+    ///
+    /// # Arguments
+    /// - `linea`: contenido JSONL a remover.
+    ///
+    /// # Returns
+    /// - `Ok(())` si se pudo reescribir el archivo.
+    /// - `Err(std::io::Error)` si falla la escritura.
     pub fn remover_pendiente(&mut self, linea: &str) -> std::io::Result<()> {
         self.pendientes.remove(linea);
         let mut archivo = fs::File::create(&self.ruta)?;
         for l in &self.pendientes {
-            writeln!(archivo, "{}", l)?;
+            writeln!(archivo, "{l}")?;
         }
         Ok(())
     }

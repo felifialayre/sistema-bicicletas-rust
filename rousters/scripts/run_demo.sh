@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$SCRIPT_DIR"
+cd "$SCRIPT_DIR/.."
 
-PAGOS_ADDR="${1:-127.0.0.1:6000}"
+HOST="${HOST:-$(ip route get 1 | awk '{print $7; exit}')}"
+
+PAGOS_ADDR="${1:-${HOST}:6000}"
 COORD_BASE_PORT="${2:-9001}"
-COORD_COUNT="${3:-3}"
+COORD_COUNT="${3:-4}"
 EST_SLOTS="${4:-10}"
 EST_BASE_PORT="${5:-7001}"
-EST_COUNT="${6:-2}"
+EST_COUNT="${6:-3}"
 APP_USER_ID="${7:-1}"
 
 # Armar lista de coordinadores
@@ -18,10 +20,10 @@ build_coord_list() {
     for i in $(seq 0 $((COORD_COUNT - 1))); do
         local port=$((COORD_BASE_PORT + i))
         if [ "$first" -eq 1 ]; then
-            printf "127.0.0.1:%d" "$port"
+            printf "${HOST}:%d" "$port"
             first=0
         else
-            printf ",127.0.0.1:%d" "$port"
+            printf ",${HOST}:%d" "$port"
         fi
     done
 }
@@ -43,12 +45,26 @@ trap cleanup EXIT INT TERM
 
 info() { echo "[demo] $*"; }
 
-info "Compilando..."
-cargo build --release 2>&1
+# Buscar binarios, compilar si es necesario
+ensure_bin() {
+    local name="$1"
+    local bin="$(ls -t "target/release/$name" "target/debug/$name" 2>/dev/null | head -1)"
+    if [ -z "$bin" ]; then
+        info "Compilando $name..."
+        cargo build --bin "$name" 2>&1
+        bin="target/debug/$name"
+    fi
+    echo "$bin"
+}
+
+BIN_PAGOS="$(ensure_bin procesador_pagos)"
+BIN_COORD="$(ensure_bin nodo_coordinador)"
+BIN_EST="$(ensure_bin estacion)"
+BIN_APP="$(ensure_bin app_usuario)"
 
 # 1. Banco
 info "Iniciando ProcesadorPagos en $PAGOS_ADDR..."
-RUST_LOG=info ./target/release/procesador_pagos "$PAGOS_ADDR" &
+RUST_LOG=info "$BIN_PAGOS" "$PAGOS_ADDR" &
 pids+=($!)
 sleep 1
 
@@ -57,7 +73,7 @@ info "Iniciando $COORD_COUNT coordinadores desde puerto $COORD_BASE_PORT..."
 for i in $(seq 0 $((COORD_COUNT - 1))); do
     id=$((i + 1))
     port=$((COORD_BASE_PORT + i))
-    bind="127.0.0.1:$port"
+    bind="${HOST}:$port"
 
     vecinos=""
     first=1
@@ -66,14 +82,14 @@ for i in $(seq 0 $((COORD_COUNT - 1))); do
         vid=$((j + 1))
         vport=$((COORD_BASE_PORT + j))
         if [ "$first" -eq 1 ]; then
-            vecinos=$(printf "%d:127.0.0.1:%d" "$vid" "$vport")
+            vecinos=$(printf "%d:%s:%d" "$vid" "$HOST" "$vport")
             first=0
         else
-            vecinos=$(printf "%s,%d:127.0.0.1:%d" "$vecinos" "$vid" "$vport")
+            vecinos=$(printf "%s,%d:%s:%d" "$vecinos" "$vid" "$HOST" "$vport")
         fi
     done
 
-    RUST_LOG=info ./target/release/nodo_coordinador "$id" "$bind" "$vecinos" &
+    RUST_LOG=info "$BIN_COORD" "$id" "$bind" "$vecinos" &
     pids+=($!)
 done
 sleep 2
@@ -93,7 +109,7 @@ for i in $(seq 0 $((EST_COUNT - 1))); do
         *)    lat="0.01"; lng="0.01" ;;
     esac
 
-    RUST_LOG=info ./target/release/estacion "$id" "$EST_SLOTS" "127.0.0.1:$port" "$lat" "$lng" "$COORD_LIST" "$PAGOS_ADDR" &
+    RUST_LOG=info "$BIN_EST" "$id" "$EST_SLOTS" "${HOST}:$port" "$lat" "$lng" "$COORD_LIST" "$PAGOS_ADDR" &
     pids+=($!)
 done
 sleep 2
@@ -101,4 +117,4 @@ sleep 2
 # 4. AppUsuario (foreground)
 info "Iniciando AppUsuario $APP_USER_ID..."
 info "--- Menú interactivo ---"
-RUST_LOG=info ./target/release/app_usuario "$APP_USER_ID" "$COORD_LIST"
+RUST_LOG=info "$BIN_APP" "$APP_USER_ID" "$COORD_LIST"

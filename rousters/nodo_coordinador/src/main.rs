@@ -10,9 +10,9 @@ mod gestor_consultas_app;
 mod gestor_lider;
 mod gestor_log;
 mod gestor_registro;
+mod merge_logs;
 mod nodo_coordinador;
 mod persistencia;
-mod merge_logs;
 
 use actix::Actor;
 use common::parse_arg;
@@ -27,14 +27,18 @@ use crate::persistencia::Persistencia;
 
 #[actix_rt::main]
 async fn main() {
-    env_logger::init();
+    const ARG_NODO_ID: usize = 1;
+    const ARG_BIND_ADDR: usize = 2;
+    const ARG_VECINOS: usize = 3;
+
+    env_logger::builder().format_target(false).init();
     let args: Vec<String> = std::env::args().collect();
 
-    let nodo_id: u32 = parse_arg(&args[1], "nodo_id");
-    let bind_addr = &args[2];
-    let vecinos_str = &args[3];
+    let nodo_id: u32 = parse_arg(&args[ARG_NODO_ID], "nodo_id");
+    let bind_addr = &args[ARG_BIND_ADDR];
+    let vecinos_str = &args[ARG_VECINOS];
 
-    info!("NodoCoordinador {} iniciando en {}", nodo_id, bind_addr);
+    info!("NodoCoordinador {nodo_id} iniciando en {bind_addr}");
 
     let mut vecinos: Vec<(u32, String)> = Vec::new();
     for parte in vecinos_str.split(',') {
@@ -42,7 +46,7 @@ async fn main() {
             continue;
         }
         let Some((id_str, addr)) = parte.split_once(':') else {
-            log::warn!("vecino mal formado, se ignora: {}", parte);
+            log::warn!("vecino mal formado, se ignora: {parte}");
             continue;
         };
         let id: u32 = parse_arg(id_str, "vecino_id");
@@ -55,13 +59,18 @@ async fn main() {
     let gestor_consultas_app = GestorConsultasApp::new(gestor_registro.clone()).start();
     let gestor_lider = GestorLider::new(nodo_id).start();
 
-    let mut nodo = NodoCoordinador::new(nodo_id, bind_addr.to_string(), vecinos);
-    nodo.set_sub_actores(gestor_log, gestor_registro, gestor_consultas_app, gestor_lider);
+    let mut nodo = NodoCoordinador::new(nodo_id, bind_addr.clone(), vecinos);
+    nodo.set_sub_actores(
+        gestor_log,
+        gestor_registro,
+        gestor_consultas_app,
+        gestor_lider,
+    );
     let _addr = nodo.start();
 
     if let Err(e) = tokio::signal::ctrl_c().await {
-        eprintln!("Error configurando signal handler: {}", e);
+        eprintln!("Error configurando signal handler: {e}");
         std::process::exit(1);
     }
-    info!("NodoCoordinador {} finalizando", nodo_id);
+    info!("NodoCoordinador {nodo_id} finalizando");
 }

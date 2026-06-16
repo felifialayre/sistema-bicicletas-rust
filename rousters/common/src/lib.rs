@@ -8,8 +8,6 @@ pub mod messages;
 pub mod types;
 
 pub use error::timestamp_secs;
-pub use messages::*;
-pub use types::*;
 
 /// Parsea un argumento de línea de comandos a un tipo genérico.
 ///
@@ -22,12 +20,10 @@ pub use types::*;
 ///
 /// # Panics
 /// Finaliza el proceso con código `1` si el argumento no puede parsearse.
+#[must_use]
 pub fn parse_arg<T: std::str::FromStr>(arg: &str, name: &str) -> T {
-    match arg.parse::<T>() {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("Error: {} inválido: {}", name, arg);
-            std::process::exit(1);
-        }
-    }
+    arg.parse::<T>().unwrap_or_else(|_| {
+        eprintln!("Error: {name} inválido: {arg}");
+        std::process::exit(1)
+    })
 }

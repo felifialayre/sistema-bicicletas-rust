@@ -1,5 +1,8 @@
 use actix::{Actor, Addr, Context, Handler};
-use common::{AsegurarSlot, BicicletaDetectada, EstadoSlot, LiberarSlot, SlotLiberado, SlotListo};
+use common::{
+    messages::{AsegurarSlot, BicicletaDetectada, LiberarSlot, SlotLiberado, SlotListo},
+    types::EstadoSlot,
+};
 
 use crate::estacion::EstacionActor;
 
@@ -21,7 +24,7 @@ impl SlotActor {
     /// # Arguments
     /// - `slot_id`: identificador del slot dentro de la estación.
     /// - `addr_estacion`: dirección del `EstacionActor` para notificar eventos.
-    pub fn new(slot_id: u32, addr_estacion: Addr<EstacionActor>) -> Self {
+    pub const fn new(slot_id: u32, addr_estacion: Addr<EstacionActor>) -> Self {
         Self {
             slot_id,
             estado: EstadoSlot::Libre,

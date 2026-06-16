@@ -1,4 +1,4 @@
-use common::EntradaLog;
+use common::types::EntradaLog;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -29,7 +29,7 @@ impl Persistencia {
     /// - `Ok(Persistencia)` si se pudo abrir/crear el archivo.
     /// - `Err(std::io::Error)` si falla la operación de archivo.
     pub fn new(nodo_id: u32) -> std::io::Result<Self> {
-        let ruta_log = PathBuf::from(format!("log_coordinador_{}.jsonl", nodo_id));
+        let ruta_log = PathBuf::from(format!("log_coordinador_{nodo_id}.jsonl"));
         let mut procesados = HashSet::new();
 
         if ruta_log.exists() {
@@ -70,7 +70,7 @@ impl Persistencia {
             .create(true)
             .append(true)
             .open(&self.ruta_log)?;
-        writeln!(archivo, "{}", linea)?;
+        writeln!(archivo, "{linea}")?;
         self.procesados.insert(entrada.operacion_id.clone());
         Ok(())
     }

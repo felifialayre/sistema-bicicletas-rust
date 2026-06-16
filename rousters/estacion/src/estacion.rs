@@ -9,7 +9,8 @@ mod business_logic;
 mod message_handlers;
 
 use actix::{Addr, Message};
-use common::{Coordenadas, EstadoSlot, InfoPrestamo};
+use common::types::{Coordenadas, EstadoSlot, InfoPrestamo};
+
 use std::collections::HashMap;
 
 use crate::administrador_red::AdministradorRed;
@@ -33,7 +34,7 @@ pub struct EstacionActor {
     pub(crate) slots: Vec<Addr<SlotActor>>,
     /// Estado de cada slot: `Libre` u `Ocupado(bici_id)`.
     pub(crate) estado_slots: Vec<EstadoSlot>,
-    /// Mapa de bicicletas prestadas actualmente (bici_id → InfoPrestamo).
+    /// Mapa de bicicletas prestadas actualmente (`bici_id` → `InfoPrestamo`).
     pub(crate) bicicletas_prestadas: HashMap<u32, InfoPrestamo>,
     /// Dirección del `AdministradorRed` (creado al conectar con el coordinador).
     pub(crate) addr_admin_red: Option<Addr<AdministradorRed>>,
@@ -46,6 +47,8 @@ pub struct EstacionActor {
     /// Dirección TCP del líder actual (descubierto dinámicamente).
     pub(crate) addr_lider_actual: Option<String>,
 }
+
+const SLOT_ID_MULTIPLICADOR: u32 = 100;
 
 impl EstacionActor {
     /// Crea una nueva estación.
@@ -65,7 +68,7 @@ impl EstacionActor {
         addr_banco: String,
     ) -> Self {
         let mut estado_slots = Vec::with_capacity(cant_slots as usize);
-        let base = id * 100;
+        let base = id * SLOT_ID_MULTIPLICADOR;
         for i in 0..cant_slots {
             estado_slots.push(EstadoSlot::Ocupado(base + i));
         }

@@ -9,15 +9,17 @@
 | Diego Cortez| 111753|
 | Felipe Fialayre|112202|
 
+> Disclaimer: No nos quedó claro si esperaban para esta entrega recibir el README sin actualizar de la primera entrega con sección de cambios o un README coherente con la implementación que presentamos y una sección de cambios. Ante la duda el README representa el estado actual del proyecto incorporando a su vez la sección de cambios al final. De necesitarse la versión sin actualizar, siempre se puede volver a la rama de la primera entrega.
+
 ## Cómo ejecutar
 
-Todos los scripts están en `rousters/`.
+Todos los scripts están en `rousters/scripts/`.
 
 ### Demo local (todo en una máquina)
 
 ```bash
 cd rousters
-./run_demo.sh
+./scripts/run_demo.sh
 ```
 
 Args opcionales: `[pagos_addr] [coord_base_port] [coord_count] [est_slots] [est_base_port] [est_count] [app_user_id]`
@@ -26,17 +28,17 @@ Args opcionales: `[pagos_addr] [coord_base_port] [coord_count] [est_slots] [est_
 
 ```bash
 # 1. Banco
-./run_banco.sh [bind_addr]
+./scripts/run_banco.sh [bind_addr]
 
 # 2. Coordinador (uno por máquina)
-./run_coordinador.sh <id> <bind_addr> <vecinos>
-# Ej: ./run_coordinador.sh 1 127.0.0.1:9001 "2:127.0.0.1:9002,3:127.0.0.1:9003"
+./scripts/run_coordinador.sh <id> <bind_addr> <vecinos>
+# Ej: ./scripts/run_coordinador.sh 1 127.0.0.1:9001 "2:127.0.0.1:9002,3:127.0.0.1:9003"
 
 # 3. Estación (una por máquina)
-./run_estacion.sh <id> <slots> <bind_addr> <lat> <lng> <coords_list> <banco_addr>
+./scripts/run_estacion.sh <id> <slots> <bind_addr> <lat> <lng> <coordinadores> <banco_addr>
 
 # 4. AppUsuario
-./run_app_usuario.sh [user_id] [coords_list]
+./scripts/run_app_usuario.sh [user_id] [coordinadores]
 ```
 
 ### Scripts auxiliares
@@ -72,7 +74,7 @@ El sistema presenta los siguientes procesos independientes:
 
 - **Proceso `Estacion`**: uno por cada estación física. Contiene actores internos: `EstacionActor`, `SlotActor`, `AdministradorRed`.
 - **Proceso `AppUsuario`**: simula la app móvil de un usuario. Se conecta por TCP al NodoCoordinador líder.
-- **Proceso `NodoCoordinador`**: clúster de nodos que mantienen el log global de operaciones del sistema. Se ejecutan múltiples instancias y eligen líder por Bully. Este proceso está dividido en sub-actores internos: `GestorLog`, `GestorRegistro`, `GestorConsultasApp` y `GestorLider`.
+- **Proceso `NodoCoordinador`**: clúster de nodos que mantienen el log global de operaciones del sistema. Se ejecutan múltiples instancias y eligen líder por Bully. La fachada `NodoCoordinador` se ocupa del liderazgo (Bully, heartbeats, réplica) y delega el resto en sub-actores internos: `GestorLog`, `GestorRegistro` y `GestorConsultasApp`.
 - **Proceso `ProcesadorPagos`**: servicio único que simula el banco/procesador de tarjetas. Recibe pedidos de pre-autorización y cobro desde las estaciones y responde con el resultado (mock que siempre aprueba).
 
 
@@ -86,8 +88,8 @@ Cada proceso recibe por argumento la información mínima que necesita para empe
 |---------|------------|
 | `NodoCoordinador` | su `id`, su dirección TCP de escucha, lista de direcciones TCP de los otros coordinadores |
 | `ProcesadorPagos` | su dirección TCP de escucha |
-| `Estacion` | su `id`, cantidad de slots, coordenadas, dirección TCP de escucha, lista de direcciones TCP del clúster coordinador, dirección TCP del banco, puerto UDP para discovery |
-| `AppUsuario` | su `usuario_id`, coordenadas, lista de direcciones TCP del clúster coordinador |
+| `Estacion` | su `id`, cantidad de slots, coordenadas, dirección TCP de escucha, lista de direcciones TCP del clúster coordinador, dirección TCP del banco |
+| `AppUsuario` | su `usuario_id`, lista de direcciones TCP del clúster coordinador |
 
 ### Descubrimiento del líder del clúster coordinador
 
@@ -101,7 +103,7 @@ Las estaciones reciben por argumento la lista completa de coordinadores, pero no
 
 ### Descubrimiento de vecinos vía el coordinador
 
-Cuando una estación arranca, se conecta al líder del clúster y le envía un mensaje `RegistrarEstacion` con su `id`, `coordenadas` y `addr_tcp`. El líder, que mantiene un mapa de todas las estaciones registradas con sus coordenadas, calcula cuáles son vecinas de la nueva (dentro del radio configurado) y les envía un `NuevaEstacionVecina` a cada una. Así cada estación solo conoce a sus vecinas reales sin necesidad de broadcast UDP a toda la red.
+Cuando una estación arranca, se conecta al líder del clúster y le envía un mensaje `RegistrarEstacion` con su `id`, `coordenadas` y `addr_tcp`. El líder, que mantiene un mapa de todas las estaciones registradas con sus coordenadas, calcula cuáles son vecinas de la nueva (dentro del radio configurado) y les envía un `NuevaEstacionVecina` a cada una. Así cada estación solo conoce a sus vecinas reales sin necesidad de un broadcast a toda la red.
 
 ```rust
 // De Estacion → Lider: al arrancar
@@ -124,7 +126,7 @@ struct VecinasExistentes {
 }
 ```
 
-En lugar del broadcast UDP periódico, cada estación notifica su estado al coordinador únicamente cuando ocurre un evento relevante (alquiler, devolución, cambio de disponibilidad). El coordinador mantiene un caché del estado de todas las estaciones y responde directamente las consultas de disponibilidad de los clientes, sin necesidad de repreguntar a las estaciones en cada consulta. Esto reduce drásticamente la cantidad de mensajes en la red.
+En lugar de un broadcast periódico, cada estación notifica su estado al coordinador únicamente cuando ocurre un evento relevante (alquiler, devolución, cambio de disponibilidad). El coordinador mantiene un caché del estado de todas las estaciones y responde directamente las consultas de disponibilidad de los clientes, sin necesidad de repreguntar a las estaciones en cada consulta. Esto reduce drásticamente la cantidad de mensajes en la red.
 
 ```rust
 // De Estacion → Lider: notificación de cambio de estado (event-driven)
@@ -236,7 +238,7 @@ struct SolicitarDevolucion {
 }
 
 // De NodoCoordinador (líder): pedido de estado para responder consultas de la app.
-// La estación responde con su propio estado + el cacheado de sus vecinos (vía UDP).
+// La estación responde con su propio estado de slots.
 struct ConsultarEstado {
     consulta_id: u32,    // permite correlacionar la respuesta
 }
@@ -267,7 +269,7 @@ struct ResultadoOperacionLog {
 ```rust
 // Hacia ProcesadorPagos: pre-autorizar monto de seguridad al inicio del alquiler
 struct PreautorizarPago {
-    transaccion_id: u32,
+    transaccion_id: String,
     usuario_id: u32,
     bici_id: u32,
     estacion_origen_id: u32,
@@ -276,7 +278,7 @@ struct PreautorizarPago {
 
 // Hacia ProcesadorPagos: cobrar monto final al confirmar devolución
 struct CobrarPago {
-    transaccion_id: u32,
+    transaccion_id: String,
     monto_final: f64,
     estacion_destino_id: u32,
     timestamp_devolucion: u64,
@@ -284,7 +286,7 @@ struct CobrarPago {
 
 // Hacia ProcesadorPagos: cancelar pre-autorización (alquiler abortado)
 struct CancelarPago {
-    transaccion_id: u32,
+    transaccion_id: String,
 }
 
 // Hacia NodoCoordinador (líder): notificar cambio de estado (event-driven)
@@ -325,6 +327,7 @@ struct RespuestaOperacion {
     bici_id: Option<u32>,         // solo en alquiler
     transaccion_id: Option<String>, // solo en alquiler
     monto: Option<f64>,           // solo en devolución
+    addr_tcp_estacion: Option<String>, // addr de la estación para la conexión directa de la app
 }
 ```
 
@@ -456,7 +459,7 @@ struct OperacionPendiente {
 }
 
 struct CobroPendiente {
-    transaccion_id: u32,
+    transaccion_id: String,
     monto_final: f64,
     reintentos: u32,
 }
@@ -602,14 +605,14 @@ El clúster es tolerante a fallos: si el líder cae, los nodos restantes eligen 
 
 #### Composición en sub-actores
 
-Como el coordinador acumula varias responsabilidades distintas, internamente se descompone en sub-actores con dominios bien delimitados. El `NodoCoordinador` actúa como **fachada**: recibe los mensajes entrantes por TCP y los redigirige al sub-actor correspondiente.
+Como el coordinador acumula varias responsabilidades distintas, internamente se descompone en sub-actores con dominios bien delimitados. El `NodoCoordinador` actúa como **fachada**: recibe los mensajes entrantes por TCP y los redirige al sub-actor correspondiente. Además, la **propia fachada se ocupa del liderazgo del clúster** (algoritmo Bully, heartbeats, designación y sincronización con la réplica)
 
-| Sub-actor | Responsabilidad | Mensajes que maneja |
+| Componente | Responsabilidad | Mensajes que maneja |
 |-----------|-----------------|---------------------|
+| `NodoCoordinador` (fachada) | Identidad de líder, Bully, heartbeats, designación y sync con la réplica | `Eleccion`, `OkBully`, `Coordinador`, `QuienEsLider`, `Ping`/`Pong`, `Identificacion`, `ReplicarEntrada` |
 | `GestorLog` | Lock distribuido + log de operaciones + `estado_bicicletas` | `PedirLockLog`, `LiberarLockLog`, timeout de locks huérfanos, persistencia a disco, `PedirLogCompleto` |
 | `GestorRegistro` | Mapa de estaciones registradas y caché de estado de slots | `RegistrarEstacion`, `NotificarEstadoEstacion`, respuesta a consultas de disponibilidad por radio |
 | `GestorConsultasApp` | Atender pedidos de disponibilidad de la app | `ConsultarDisponibilidadCercana`, respuesta directa desde caché del `GestorRegistro` |
-| `GestorLider` | Identidad de líder, Bully, sincronización con la réplica | `Eleccion`, `Ok`, `Coordinador`, `QuienEsLider`, heartbeats con otros nodos, sync de log + registro hacia la réplica |
 
 Los sub-actores se comunican entre sí por mensajes (por ejemplo, `GestorConsultasApp` le pide a `GestorRegistro` la lista de estaciones en un radio dado).
 
@@ -618,13 +621,21 @@ Los sub-actores se comunican entre sí por mensajes (por ejemplo, `GestorConsult
 ```rust
 struct NodoCoordinador {
     id: u32,
-    nodos_clúster: Vec<InfoNodo>,
+    bind_addr: String,
+    nodos_vecinos: HashMap<u32, Addr<CommunicationHandler>>, // conexiones TCP activas a otros nodos
+
+    // Liderazgo: la fachada arbitra Bully y designa la réplica
+    rol: RolNodo,
+    id_lider: Option<u32>,
+    addr_lider: Option<String>,
+    id_replica: Option<u32>,
+    addr_replica: Option<String>,
+    en_eleccion: bool,
 
     // Sub-actores (todos viven en el mismo proceso)
     gestor_log: Addr<GestorLog>,
     gestor_registro: Addr<GestorRegistro>,
     gestor_consultas_app: Addr<GestorConsultasApp>,
-    gestor_lider: Addr<GestorLider>,
 }
 
 struct GestorLog {
@@ -636,27 +647,17 @@ struct GestorLog {
     lock_holder: Option<LockHolder>,
     cola_espera: VecDeque<EnEspera>,
 
-    addr_gestor_lider: Addr<GestorLider>, // para empujar cambios a la réplica
+    persistencia: Persistencia,                  // escritura JSONL idempotente
 }
 
 struct GestorRegistro {
     estaciones_registradas: HashMap<u32, InfoEstacionRegistrada>,
     cache_estado_estaciones: HashMap<u32, EstadoSlotsEstacion>, // actualizado por NotificarEstadoEstacion
     radio_vecindad_km: f64,
-    addr_gestor_lider: Addr<GestorLider>, // para empujar cambios a la réplica
 }
 
 struct GestorConsultasApp {
     addr_gestor_registro: Addr<GestorRegistro>,
-}
-
-struct GestorLider {
-    id_propio: u32,
-    rol: RolNodo,
-    id_lider: u32,
-    addr_lider: Option<String>,
-    addr_replica: Option<String>,
-    nodos_vecinos: Vec<InfoNodo>,
 }
 
 struct InfoEstacionRegistrada {
@@ -763,8 +764,28 @@ struct QuienEsLider {}
 
 // Del algoritmo Bully
 struct Eleccion { id_nodo: u32 }
-struct Ok { id: u32 }          // incluye el id del remitente para identificar la respuesta
-struct Coordinador { id_lider: u32, addr_tcp: String }
+struct OkBully { id: u32 }     // incluye el id del remitente para identificar la respuesta
+struct Coordinador {
+    id_lider: u32,
+    addr_tcp: String,
+    id_replica: Option<u32>,       // réplica designada por el nuevo líder
+    addr_replica: Option<String>,
+}
+
+// Identificación entre nodos al establecer la conexión TCP (se transmite como InfoNodo)
+struct Identificacion {
+    id: u32,
+    addr_tcp: String,
+}
+
+// Heartbeat entre nodos para detectar la caída del líder
+struct Ping { id: u32 }
+struct Pong { id: u32 }
+
+// Del líder hacia la réplica: replica cada entrada nueva del log
+struct ReplicarEntrada {
+    entrada: EntradaLog,
+}
 
 // De un nuevo líder al recuperar estado tras Bully
 struct PedirLogCompleto {}
@@ -843,12 +864,12 @@ struct InfoEstacionDisponibilidad {
 - Al recibir `RegistrarEstacion { estacion_id, coordenadas, addr_tcp }`:
   - Si `estacion_id` ya estaba en `estaciones_registradas`, actualiza la entrada (puede ser una estación que se reinició y cambió de addr).
   - Si es nueva, la agrega al mapa con `slots_libres = 0` y `slots_ocupados = 0` hasta que llegue su primera notificación.
-  - Empuja el cambio al `GestorLider` para que lo replique a la réplica.
+  - Notifica el cambio a la fachada para replicarlo a la réplica (`SyncRegistro`, diseño a futuro).
 - Al recibir `NotificarEstadoEstacion { estacion_id, slots_libres, slots_ocupados, timestamp }`:
   - Si el `timestamp` es más reciente que el almacenado, actualiza `cache_estado_estaciones[estacion_id]`.
-  - Empuja el delta a la réplica vía `GestorLider`.
+  - Notifica el delta a la fachada para replicarlo a la réplica.
 - Al recibir un pedido de `GestorConsultasApp` (`obtener_estaciones_en_radio { coordenadas, radio_km }`): devuelve la lista de `InfoEstacionRegistrada` + su estado cacheado cuya distancia a las coordenadas dadas es ≤ `radio_km`. La respuesta se construye directamente desde el caché sin contactar a las estaciones.
-- Al recibir del `GestorLider` un `SyncRegistro { estaciones_registradas, cache_estado_estaciones }`: reemplaza sus mapas por los recibidos (caso en que este nodo acaba de pasar a ser réplica o líder).
+- Al recibir de la fachada un `SyncRegistro { estaciones_registradas, cache_estado_estaciones }`: reemplaza sus mapas por los recibidos (caso en que este nodo acaba de pasar a ser réplica o líder).
 
 #### Comportamiento del `GestorConsultasApp` (solo activo cuando rol == Lider)
 
@@ -856,16 +877,16 @@ struct InfoEstacionDisponibilidad {
   - Le pide al `GestorRegistro` la lista de estaciones en ese radio junto con su estado cacheado.
   - Arma y responde inmediatamente `RespuestaDisponibilidadCercana { estaciones }` con la información del caché. No envía ningún mensaje a las estaciones.
 
-#### Comportamiento del `GestorLider` (siempre activo en todos los nodos)
+#### Comportamiento de liderazgo del `NodoCoordinador` (siempre activo en todos los nodos)
 
 - Al recibir `QuienEsLider` (de cualquier proceso): responde `InfoLider { id_lider, addr_tcp_lider }` con el líder actual conocido (cualquier nodo del clúster sabe quién es).
 - **Heartbeat al líder** (cuando rol ≠ Lider): cada `T_heartbeat` segundos envía un ping TCP al líder. Si pasan `T_heartbeat_max` segundos sin respuesta, considera al líder caído e inicia Bully.
 - **Algoritmo Bully**:
   - Al detectar caída del líder, envía `Eleccion { id_nodo: id_propio }` a los nodos con ID mayor.
-  - Al recibir `Eleccion { id_nodo }` de un nodo con ID menor, responde `Ok` y comienza su propia elección hacia nodos con ID > id_propio.
-  - Si no recibe ningún `Ok` en `T_eleccion` segundos, se autoproclama líder: actualiza `rol = Lider`, envía `Coordinador { id_lider, addr_tcp }` a todos los demás nodos y a las estaciones conectadas, y dispara la recuperación de estado.
-- **Recuperación de estado al convertirse en líder**: envía `PedirLogCompleto` a cada uno de los otros nodos. Recibe `LogCompleto { entradas }`, hace merge por `operacion_id` y empuja el resultado a su `GestorLog` y `GestorRegistro` locales vía `SyncLog` y `SyncRegistro`.
-- **Sincronización con la réplica** (cuando rol == Lider): designa al nodo con segundo mayor ID disponible como réplica. Ante cada cambio que recibe del `GestorLog` (nueva entrada apendeada) o del `GestorRegistro` (nueva estación registrada), reenvía el delta a la réplica vía TCP. Si la réplica cae, redesigna a otro nodo.
+  - Al recibir `Eleccion { id_nodo }` de un nodo con ID menor, responde `OkBully` y comienza su propia elección hacia nodos con ID > id_propio.
+  - Si no recibe ningún `OkBully` en `T_eleccion` segundos, se autoproclama líder: actualiza `rol = Lider`, envía `Coordinador { id_lider, addr_tcp }` a todos los demás nodos y a las estaciones conectadas, y dispara la recuperación de estado.
+- **Recuperación de estado al convertirse en líder**: envía `PedirLogCompleto` a cada uno de los otros nodos. Recibe `LogCompleto { entradas }`, hace merge por `operacion_id` (idempotente) y reconstruye su `GestorLog` local con el resultado. El registro de estaciones se restaura aparte desde la réplica (ver `SyncRegistro`).
+- **Sincronización con la réplica** (cuando rol == Lider): designa al nodo con segundo mayor ID disponible como réplica. Ante cada nueva entrada del `GestorLog` reenvía el delta a la réplica con `ReplicarEntrada`; ante cada cambio del `GestorRegistro` (nueva estación o disponibilidad) lo replica con `SyncRegistro` (diseño a futuro). Si la réplica cae, redesigna a otro nodo.
 - Al recibir `Coordinador { id_lider, addr_tcp }`: actualiza `id_lider` y `addr_lider`. Si era líder y otro nodo lo destronó (caso de partición de red que se recompuso), pasa a `rol = Normal`.
 
 #### Protocolos
@@ -918,16 +939,21 @@ Se usa para elegir el nodo líder del clúster de `NodoCoordinador`. Ante la ca�
 
 ```rust
 struct Eleccion { id_nodo: u32 }
-struct Ok { id: u32 }          // incluye el id del remitente
-struct Coordinador { id_lider: u32, addr_tcp: String }
+struct OkBully { id: u32 }      // incluye el id del remitente
+struct Coordinador {
+    id_lider: u32,
+    addr_tcp: String,
+    id_replica: Option<u32>,       // réplica designada por el nuevo líder
+    addr_replica: Option<String>,
+}
 struct PedirLogCompleto {}
 struct LogCompleto { entradas: Vec<EntradaLog> }
 ```
 
 **Flujo:**
 1. Nodo A detecta caída del líder → envía `Eleccion` a nodos con ID > A.
-2. Nodo B (ID > A) responde `Ok` y a su vez inicia su propia elección hacia nodos con ID > B.
-3. El nodo con mayor ID no recibe ningún `Ok` → se proclama líder.
+2. Nodo B (ID > A) responde `OkBully` y a su vez inicia su propia elección hacia nodos con ID > B.
+3. El nodo con mayor ID no recibe ningún `OkBully` → se proclama líder.
 4. Anuncia `Coordinador` a todos los nodos y a las estaciones conectadas.
 5. Envía `PedirLogCompleto` a los otros nodos y reconstruye su estado por merge de logs (idempotente por `operacion_id`).
 6. El nuevo líder designa como **réplica** al nodo con segundo mayor ID disponible. La réplica recibe una copia del log y de `estaciones_registradas` ante cada cambio, de forma que si el líder cae nuevamente la réplica puede transferir el estado completo al próximo líder sin necesidad de merge.
@@ -986,7 +1012,7 @@ La estación destino conoce la estación origen porque el usuario la informa al 
 
 Vista de despliegue del sistema: cada proceso independiente, los actores internos y los protocolos de transporte usados en cada conexión.
 
-![Diagrama de Despliegue](./docs/diagrama_despliegue.jpg)
+![Diagrama de Despliegue](./docs/diagrama_despliegue.png)
 
 ### Diagrama de Entidades
 
@@ -1002,3 +1028,49 @@ Los datos persistentes se almacenan en archivos JSON Lines (`.jsonl`):
 
 - `log_estacion_{id}.jsonl`: operaciones pendientes de loguear al coordinador (Store and Forward).
 - `log_coordinador_{id}.jsonl`: log global de eventos del sistema persistido por cada nodo del clúster. Contiene los timestamps de inicio y devolución de cada préstamo, desde los cuales el coordinador calcula el monto: `monto = tarifa_por_minuto × (timestamp_devolucion − timestamp_alquiler)`.
+
+---
+
+# Cambios para la segunda entrega
+
+Esta sección resume los cambios de diseño respecto al README de la **primera entrega**. El cuerpo del documento ya refleja el diseño vigente; acá se listan, agrupados por tema, las diferencias frente a la versión original.
+
+## 1. Descubrimiento y disponibilidad de estaciones: de UDP a event-driven vía el coordinador
+
+- Se **eliminó el actor interno `AdministradorVecinos`** y todo el esquema de **UDP broadcast** entre estaciones (`AnuncioEstacion`, heartbeats UDP periódicos, `VecinoCaido`).
+- Las estaciones ya no se descubren ni cachean entre sí. Ahora, ante cada evento relevante (alquiler, devolución, cambio de disponibilidad), la estación envía `NotificarEstadoEstacion` por TCP al coordinador.
+- El coordinador (`GestorRegistro`) mantiene un caché `cache_estado_estaciones` y responde las consultas de la app directamente desde ese caché.
+- En consecuencia: `Estacion` perdió `addr_admin_vecinos` y `vecinos_cercanos`; `InfoEstacion` perdió los campos de caché UDP (`slots_libres`, `slots_ocupados`, `ultimo_anuncio`); el protocolo quedó **solo TCP** (se eliminó la comunicación estación↔estación y el UDP).
+
+## 2. Consulta de disponibilidad de la app: respuesta desde caché
+
+- Antes, ante `ConsultarDisponibilidadCercana`, el líder preguntaba **en tiempo real** a cada estación del radio (`ConsultarEstado` / `RespuestaConsultaEstado`) y agregaba las respuestas con timeouts (`ConsultaPendiente`).
+- Ahora el líder responde **inmediatamente desde el caché** del `GestorRegistro`, sin contactar a las estaciones. Se eliminaron `RespuestaConsultaEstado`, `ConsultaPendiente` y toda la lógica de agregación con deadlines del `GestorConsultasApp`.
+
+## 3. Cálculo del monto y flujo de devolución
+
+- Antes la **estación destino** calculaba el monto proporcional al tiempo y se lo informaba a la **estación origen** vía `ConfirmarDevolucion`, que realizaba el cobro.
+- Ahora la estación toma el lock, registra la devolución con su `timestamp`, y **el coordinador calcula el monto desde el log**. Se eliminó el flujo `ConfirmarDevolucion` (estación↔estación).
+- Persistencia: se quitó `estado_prestamos_{id}.jsonl`; el `log_coordinador_{id}.jsonl` ahora guarda los timestamps necesarios para el cálculo del monto.
+
+## 4. Liderazgo: del sub-actor `GestorLider` a la fachada `NodoCoordinador`
+
+- Se **eliminó el sub-actor `GestorLider`** del diseño. Toda la lógica de liderazgo (algoritmo Bully, heartbeats, designación y sincronización con la réplica, `QuienEsLider`) vive ahora en la **fachada `NodoCoordinador`**.
+- La fachada incorporó el estado de liderazgo: `rol`, `id_lider`, `addr_lider`, `id_replica`, `addr_replica`, `en_eleccion` y `nodos_vecinos` (conexiones TCP activas).
+
+## 5. Mensajería del clúster
+
+- `Ok {}` → **`OkBully { id }`** (el id del remitente viaja en el mensaje para identificar la respuesta).
+- `Coordinador` ahora propaga la réplica designada: `+ id_replica, addr_replica`.
+- **Mensajes nuevos**: `Identificacion` (presentación entre nodos al establecer la conexión), `Ping`/`Pong` (heartbeat TCP entre nodos) y `ReplicarEntrada` (del líder a la réplica, replica cada entrada nueva del log).
+- El `SyncLog` conceptual se reemplazó por `ReplicarEntrada`.
+
+## 6. Tipos y mensajes varios
+
+- `transaccion_id` pasó de `u32` a **`String`** en `PreautorizarPago`, `CobrarPago`, `CancelarPago` y `CobroPendiente` (coherente con el formato `"{usuario_id}-{bici_id}-{timestamp}"`).
+- `RespuestaOperacion` sumó `addr_tcp_estacion: Option<String>` (para que la app se conecte directo a la estación elegida).
+- `GestorLog` sumó `persistencia`; `GestorRegistro` sumó `cache_estado_estaciones`.
+
+## 7. Otros
+
+- Se agregó la sección **"Cómo ejecutar"** con los scripts (en `rousters/scripts/`).

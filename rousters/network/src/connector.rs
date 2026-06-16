@@ -22,7 +22,11 @@ pub async fn conectar(
     notificar_error: Recipient<ErrorConexion>,
 ) -> std::io::Result<Addr<CommunicationHandler>> {
     let stream = TcpStream::connect(addr).await?;
-    Ok(CommunicationHandler::nuevo(stream, destino, notificar_error))
+    Ok(CommunicationHandler::nuevo(
+        stream,
+        destino,
+        notificar_error,
+    ))
 }
 
 #[cfg(test)]
@@ -31,6 +35,9 @@ mod tests {
     use crate::{Acceptor, EnviarMensaje};
     use actix::{Actor, Context, Handler};
     use std::time::Duration;
+    const REINTENTOS_CONEXION: u32 = 40;
+    const RETRASO_RECONEXION_MS: u64 = 25;
+    const TIMEOUT_TEST_S: u64 = 2;
     use tokio::sync::mpsc;
 
     /// Sonda de prueba: reenvía `(tipo, contenido)` de cada `MensajeRecibido` por un canal.
@@ -67,11 +74,11 @@ mod tests {
         destino: Recipient<MensajeRecibido>,
         notificar_error: Recipient<ErrorConexion>,
     ) -> Addr<CommunicationHandler> {
-        for _ in 0..40 {
+        for _ in 0..REINTENTOS_CONEXION {
             if let Ok(handler) = conectar(addr, destino.clone(), notificar_error.clone()).await {
                 return handler;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(RETRASO_RECONEXION_MS)).await;
         }
         panic!("no pude conectar a {addr}");
     }
@@ -101,7 +108,7 @@ mod tests {
             destino: String::new(),
         });
 
-        let recibido = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let recibido = tokio::time::timeout(Duration::from_secs(TIMEOUT_TEST_S), rx.recv())
             .await
             .expect("timeout esperando el mensaje")
             .expect("canal cerrado");

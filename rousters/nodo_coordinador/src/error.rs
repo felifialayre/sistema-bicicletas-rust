@@ -11,8 +11,8 @@ pub enum NodoCoordinadorError {
 impl fmt::Display for NodoCoordinadorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            NodoCoordinadorError::ParseError(msg) => {
-                write!(f, "Error de parseo: {}", msg)
+            Self::ParseError(msg) => {
+                write!(f, "Error de parseo: {msg}")
             }
         }
     }

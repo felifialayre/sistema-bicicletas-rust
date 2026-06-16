@@ -1,5 +1,5 @@
 use actix::{Actor, Addr, Context, Handler, Message};
-use common::RolNodo;
+use common::types::RolNodo;
 use network::CommunicationHandler;
 use std::collections::HashMap;
 
