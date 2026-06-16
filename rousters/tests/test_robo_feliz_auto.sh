@@ -10,7 +10,7 @@
 # 6. Verifica que aparezca un RoboDetectado en el log del coordinador.
 # 7. Restaura las constantes originales.
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

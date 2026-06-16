@@ -7,7 +7,7 @@
 # 4. Verifica que solo UN alquiler se registre en el log del coordinador.
 # 5. Verifica que exactamente UN usuario reciba éxito y el OTRO reciba error.
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

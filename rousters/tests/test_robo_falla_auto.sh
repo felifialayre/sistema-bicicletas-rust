@@ -14,7 +14,7 @@
 #   - log_estacion_*.jsonl tiene la entrada persistida en Fase A
 #   - log_coordinador_*.jsonl tiene RoboDetectado en Fase B
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

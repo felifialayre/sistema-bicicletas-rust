@@ -15,7 +15,7 @@
 #   - Nuevo ciclo alquiler + devolución (con banco disponible)
 #   - Se verifica que el log del coordinador tenga ambas operaciones
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

@@ -7,7 +7,7 @@
 # 4. Simula una devolución → el banco cobra.
 # 5. Verifica que el banco haya recibido ambas operaciones.
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

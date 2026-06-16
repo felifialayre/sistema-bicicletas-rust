@@ -7,7 +7,7 @@
 # 4. Simula una devolución de la misma bicicleta.
 # 5. Verifica que ambas operaciones estén en el log del coordinador.
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

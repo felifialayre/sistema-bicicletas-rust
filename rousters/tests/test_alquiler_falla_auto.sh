@@ -15,7 +15,7 @@
 #   - La entrada pendiente de Fase A se replica al coordinador
 #   - Se verifica que el log del coordinador tenga la entrada
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

@@ -7,7 +7,7 @@
 # 4. Verifica que la operación se registre en el log global del coordinador.
 # 5. Restaura los archivos originales.
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 

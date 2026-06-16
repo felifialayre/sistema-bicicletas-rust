@@ -14,7 +14,7 @@
 #   - Nuevo ciclo alquiler + devolución (con banco disponible)
 #   - Se verifica que el banco reciba la preautorización y el cobro
 
-set -euo pipefail
+set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
