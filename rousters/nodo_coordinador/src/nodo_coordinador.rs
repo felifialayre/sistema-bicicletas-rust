@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) const T_HEARTBEAT: Duration = Duration::from_secs(1);
 pub(crate) const T_HEARTBEAT_MAX: Duration = Duration::from_secs(3);
+pub(crate) const ELECCION_RETRASO_INICIAL_MS: u64 = 50;
 
 use crate::gestor_consultas_app::GestorConsultasApp;
 use crate::gestor_lider::GestorLider;
@@ -192,7 +193,10 @@ impl NodoCoordinador {
                         "Nodo {}: heartbeat timeout — líder no responde, iniciando elección",
                         id
                     );
-                    ctx.notify_later(IniciarEleccion, Duration::from_millis(50));
+                    ctx.notify_later(
+                        IniciarEleccion,
+                        Duration::from_millis(ELECCION_RETRASO_INICIAL_MS),
+                    );
                     act.ajustar_heartbeat(ctx);
                 }
             },

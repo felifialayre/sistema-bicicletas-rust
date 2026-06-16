@@ -880,6 +880,7 @@ mod tests {
     use crate::persistencia::Persistencia;
     use actix::Actor;
     use common::types::{Coordenadas, TipoEvento};
+    const RETRASO_TEST_MS: u64 = 100;
 
     fn nodo_con_sub_actores(id: u32, es_lider: bool) -> NodoCoordinador {
         let _ = std::fs::remove_file(format!("log_coordinador_{}.jsonl", 9990 + id));
@@ -918,7 +919,7 @@ mod tests {
         .await
         .unwrap();
 
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(RETRASO_TEST_MS)).await;
 
         let respuesta = nodo
             .send(ConsultarDisponibilidadCercana {
@@ -1122,7 +1123,7 @@ mod tests {
         .unwrap();
 
         // Dar tiempo para que persista
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(RETRASO_TEST_MS)).await;
 
         let log = nodo.send(PedirLogCompleto).await.unwrap();
         assert_eq!(log.entradas.len(), 1);
@@ -1145,7 +1146,7 @@ mod tests {
         .await
         .unwrap();
 
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(RETRASO_TEST_MS)).await;
 
         // Notificar estado
         nodo.send(NotificarEstadoEstacion {
@@ -1157,7 +1158,7 @@ mod tests {
         .await
         .unwrap();
 
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(RETRASO_TEST_MS)).await;
 
         // Consultar y verificar que el caché se actualizó
         let respuesta = nodo

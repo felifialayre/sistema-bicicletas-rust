@@ -169,6 +169,7 @@ mod tests {
     use super::*;
     use actix::Actor;
     use std::time::Duration;
+    const TIMEOUT_TEST_S: u64 = 2;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
 
@@ -249,7 +250,7 @@ mod tests {
             destino: String::new(),
         });
 
-        let recibido = tokio::time::timeout(Duration::from_secs(2), rx)
+        let recibido = tokio::time::timeout(Duration::from_secs(TIMEOUT_TEST_S), rx)
             .await
             .expect("timeout esperando el mensaje")
             .expect("la sonda no recibió nada");
@@ -284,7 +285,7 @@ mod tests {
             destino: String::new(),
         });
 
-        let (tipo, contenido) = tokio::time::timeout(Duration::from_secs(2), rx)
+        let (tipo, contenido) = tokio::time::timeout(Duration::from_secs(TIMEOUT_TEST_S), rx)
             .await
             .expect("timeout esperando el mensaje")
             .expect("la sonda no recibió nada");
@@ -315,7 +316,7 @@ mod tests {
         // El cliente cierra: el `drop` provoca EOF en el lado servidor.
         drop(stream_cliente);
 
-        let motivo = tokio::time::timeout(Duration::from_secs(2), rx_err)
+        let motivo = tokio::time::timeout(Duration::from_secs(TIMEOUT_TEST_S), rx_err)
             .await
             .expect("timeout esperando el ErrorConexion")
             .expect("la sonda no recibió el error");

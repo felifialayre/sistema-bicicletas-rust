@@ -71,6 +71,9 @@ mod tests {
     use crate::{Acceptor, ErrorConexion, MensajeRecibido};
     use actix::{Actor, Context, Handler};
     use std::time::Duration;
+    const REINTENTOS_CONEXION: u32 = 40;
+    const RETRASO_RECONEXION_MS: u64 = 25;
+    const TIMEOUT_TEST_S: u64 = 2;
     use tokio::io::AsyncWriteExt;
     use tokio::net::TcpStream;
     use tokio::sync::mpsc;
@@ -106,11 +109,11 @@ mod tests {
     /// Conecta reintentando, porque el Acceptor bindea de forma asíncrona en `started()`
     /// y el `connect` puede adelantarse al `bind`.
     async fn conectar(addr: &str) -> TcpStream {
-        for _ in 0..40 {
+        for _ in 0..REINTENTOS_CONEXION {
             if let Ok(s) = TcpStream::connect(addr).await {
                 return s;
             }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::sleep(Duration::from_millis(RETRASO_RECONEXION_MS)).await;
         }
         panic!("no pude conectar a {addr}");
     }
@@ -127,7 +130,7 @@ mod tests {
         let mut stream = conectar(&addr).await;
         stream.write_all(b"saludo\thola\n").await.unwrap();
 
-        let recibido = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        let recibido = tokio::time::timeout(Duration::from_secs(TIMEOUT_TEST_S), rx.recv())
             .await
             .expect("timeout esperando el mensaje")
             .expect("canal cerrado");
@@ -151,7 +154,7 @@ mod tests {
 
         let mut recibidos = Vec::new();
         for _ in 0..2 {
-            let m = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            let m = tokio::time::timeout(Duration::from_secs(TIMEOUT_TEST_S), rx.recv())
                 .await
                 .expect("timeout esperando un mensaje")
                 .expect("canal cerrado");
