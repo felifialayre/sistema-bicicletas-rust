@@ -357,6 +357,11 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         .id_replica
                         .and_then(|rid| self.nodos_vecinos.get(&rid))
                         .cloned();
+                    let conexiones: std::collections::HashMap<u32, _> = self
+                        .estaciones_conectadas
+                        .iter()
+                        .map(|(h, id)| (*id, h.clone()))
+                        .collect();
                     actix::spawn(async move {
                         if let Some(addr) = gestor_log {
                             match addr
@@ -368,7 +373,7 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                 })
                                 .await
                             {
-                                Ok(ResultadoLiberacion::Liberado(_)) => {
+                                Ok(ResultadoLiberacion::Liberado(siguiente)) => {
                                     info!(
                                         "Coordinador: lock liberado por estación {} (op {})",
                                         lib.estacion_id, lib.operacion_id
@@ -395,6 +400,24 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                         contenido: json,
                                         destino: String::new(),
                                     });
+                                    if let Some((next_id, next_op, snapshot)) = siguiente
+                                        && let Some(h) = conexiones.get(&next_id)
+                                    {
+                                        info!(
+                                            "Coordinador: otorgando lock encolado a estación {next_id} (op {next_op})"
+                                        );
+                                        let json = serde_json::to_string(&RespuestaLockLog {
+                                            operacion_id: next_op,
+                                            otorgado: true,
+                                            estado_actual: snapshot,
+                                        })
+                                        .unwrap_or_default();
+                                        h.do_send(EnviarMensaje {
+                                            tipo: "RespuestaLockLog".to_string(),
+                                            contenido: json,
+                                            destino: String::new(),
+                                        });
+                                    }
                                 }
                                 Ok(ResultadoLiberacion::Ignorado) => {
                                     info!(
@@ -809,6 +832,11 @@ impl Handler<LiberarLockLog> for NodoCoordinador {
             .id_replica
             .and_then(|rid| self.nodos_vecinos.get(&rid))
             .cloned();
+        let conexiones: std::collections::HashMap<u32, _> = self
+            .estaciones_conectadas
+            .iter()
+            .map(|(h, id)| (*id, h.clone()))
+            .collect();
         Box::pin(async move {
             if let Some(addr) = gestor_log {
                 match addr
@@ -820,7 +848,7 @@ impl Handler<LiberarLockLog> for NodoCoordinador {
                     })
                     .await
                 {
-                    Ok(ResultadoLiberacion::Liberado(_)) => {
+                    Ok(ResultadoLiberacion::Liberado(siguiente)) => {
                         if let Some(rh) = handler_replica
                             && let Ok(rep_json) = serde_json::to_string(&ReplicarEntrada {
                                 entrada: entrada_replica,
@@ -829,6 +857,22 @@ impl Handler<LiberarLockLog> for NodoCoordinador {
                             rh.do_send(EnviarMensaje {
                                 tipo: "ReplicarEntrada".to_string(),
                                 contenido: rep_json,
+                                destino: String::new(),
+                            });
+                        }
+                        // Notificar al siguiente de la cola si recibió el lock.
+                        if let Some((next_id, next_op, snapshot)) = siguiente
+                            && let Some(h) = conexiones.get(&next_id)
+                        {
+                            let json = serde_json::to_string(&RespuestaLockLog {
+                                operacion_id: next_op,
+                                otorgado: true,
+                                estado_actual: snapshot,
+                            })
+                            .unwrap_or_default();
+                            h.do_send(EnviarMensaje {
+                                tipo: "RespuestaLockLog".to_string(),
+                                contenido: json,
                                 destino: String::new(),
                             });
                         }

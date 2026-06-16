@@ -22,8 +22,8 @@ pub enum ResultadoOtorgar {
 #[allow(dead_code)]
 pub enum ResultadoLiberacion {
     /// Lock liberado. Si hay un `Some`, se otorgó automáticamente al siguiente
-    /// en la cola: `(estacion_id, snapshot)`.
-    Liberado(Option<(u32, HashMap<u32, EstadoBici>)>),
+    /// en la cola: `(estacion_id, operacion_id, snapshot)`.
+    Liberado(Option<(u32, String, HashMap<u32, EstadoBici>)>),
     /// La liberación fue ignorada (`operacion_id` no coincidía con el holder).
     Ignorado,
 }
@@ -238,7 +238,11 @@ impl Handler<ProcesarLiberacion> for GestorLog {
                 info!(
                     "GestorLog: otorgando lock al siguiente en cola: estación {estacion_id} (op {operacion_id})"
                 );
-                MessageResult(ResultadoLiberacion::Liberado(Some((estacion_id, snapshot))))
+                MessageResult(ResultadoLiberacion::Liberado(Some((
+                    estacion_id,
+                    operacion_id,
+                    snapshot,
+                ))))
             }
         }
     }
@@ -469,7 +473,7 @@ mod tests {
             .await
             .unwrap();
         match res {
-            ResultadoLiberacion::Liberado(Some((id, _))) => assert_eq!(id, 2),
+            ResultadoLiberacion::Liberado(Some((id, _, _))) => assert_eq!(id, 2),
             otro => panic!("esperaba otorgar a la estación 2, obtuve {otro:?}"),
         }
     }
