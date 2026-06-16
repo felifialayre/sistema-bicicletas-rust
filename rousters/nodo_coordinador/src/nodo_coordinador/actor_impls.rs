@@ -15,30 +15,39 @@ use network::{Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRec
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+/// Intentos máximos al conectar con un vecino.
 const CONEXION_INTENTOS_MAX: u32 = 10;
+/// Milisegundos entre reintentos de conexión.
 const CONEXION_RETRYS_MS: u64 = 500;
+/// Segundos de espera antes de iniciar la primera elección Bully.
 const DEMORA_INICIO_ELECCION_S: u64 = 2;
+/// Segundos de espera antes de aplicar el merge de logs durante recuperación.
 const DEMORA_MERGE_S: u64 = 5;
+/// Milisegundos de retraso antes de iniciar una elección por caída del líder.
 const ELECCION_RETRASO_MS: u64 = 100;
 
 use super::{IniciarEleccion, NodoCoordinador, NotificarFalloNodo};
 use crate::gestor_log::{ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoOtorgar};
 use crate::gestor_registro::ActualizarEstado;
 
+/// Señal interna para iniciar la recuperación de estado global post-elección.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct IniciarRecuperacion;
 
+/// Señal interna para aplicar el merge de logs recibidos durante recuperación.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct AplicarMerge;
 
+/// Payload deserializado del mensaje TCP `LogCompleto`.
 #[derive(Deserialize)]
 pub struct PayloadLogCompleto {
     pub nodo_id: u32,
     pub entradas: Vec<EntradaLog>,
 }
 
+/// Payload serializado para responder a `PedirLogCompleto`.
 #[derive(Serialize)]
 pub struct RespuestaLog<'a> {
     pub nodo_id: u32,
@@ -834,6 +843,8 @@ mod tests {
     use common::types::{Coordenadas, TipoEvento};
     const RETRASO_TEST_MS: u64 = 100;
 
+    /// Crea un `NodoCoordinador` con todos sus sub-actores iniciados,
+    /// útil para tests unitarios que necesitan el árbol de actores completo.
     fn nodo_con_sub_actores(id: u32, es_lider: bool) -> NodoCoordinador {
         let _ = std::fs::remove_file(format!("log_coordinador_{}.jsonl", 9990 + id));
         let persistencia = Persistencia::new(9990 + id).unwrap();

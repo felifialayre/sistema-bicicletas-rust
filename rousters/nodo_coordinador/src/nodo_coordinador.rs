@@ -1,10 +1,3 @@
-//! Actor principal del proceso `NodoCoordinador`.
-//!
-//! Actúa como **fachada** del clúster coordinador: recibe los mensajes
-//! entrantes (por TCP o por mensajes internos de Actix) y los redirige
-//! al sub-actor correspondiente (`GestorLog`, `GestorRegistro`,
-//! `GestorConsultasApp`, `GestorLider`).
-
 mod actor_impls;
 mod logica_negocio;
 mod message_handlers;
@@ -76,7 +69,9 @@ pub struct NodoCoordinador {
     /// Indica si el nodo está participando en una elección Bully.
     pub(crate) en_eleccion: bool,
 
+    /// Logs completos recibidos de cada vecino durante la recuperación post-Bully.
     pub(crate) logs_recibidos_vecinos: HashMap<u32, Vec<EntradaLog>>,
+    /// IDs de vecinos que aún no han respondido con su log.
     pub(crate) vecinos_pendientes_log: HashSet<u32>,
     /// Vecinos a los que se envió Eleccion y se espera Ok (Bully).
     pub(crate) esperando_oks: HashSet<u32>,
