@@ -11,14 +11,12 @@ use std::path::PathBuf;
 ///
 /// Mantiene un conjunto en memoria de las líneas ya escritas para evitar
 /// duplicados dentro de una misma sesión.
-#[allow(dead_code)]
 pub struct AlmacenLocal {
     estacion_id: u32,
     ruta: PathBuf,
     pendientes: HashSet<String>,
 }
 
-#[allow(dead_code)]
 impl AlmacenLocal {
     /// Crea o abre el archivo de log local para la estación.
     ///
@@ -64,6 +62,19 @@ impl AlmacenLocal {
             .open(&self.ruta)?;
         writeln!(archivo, "{}", linea)?;
         self.pendientes.insert(linea.to_string());
+        Ok(())
+    }
+
+    pub fn obtener_pendientes(&self) -> Vec<String> {
+        self.pendientes.iter().cloned().collect()
+    }
+
+    pub fn remover_pendiente(&mut self, linea: &str) -> std::io::Result<()> {
+        self.pendientes.remove(linea);
+        let mut archivo = fs::File::create(&self.ruta)?;
+        for l in &self.pendientes {
+            writeln!(archivo, "{}", l)?;
+        }
         Ok(())
     }
 }

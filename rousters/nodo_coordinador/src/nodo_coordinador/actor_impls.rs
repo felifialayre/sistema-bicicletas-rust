@@ -102,7 +102,6 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
         let handler = msg.handler.clone();
         match msg.tipo_mensaje.as_str() {
             "Ping" => {
-                info!("Nodo {}: recibido Ping desde {}", self.id, msg.contenido);
                 handler.do_send(EnviarMensaje {
                     tipo: "Pong".to_string(),
                     contenido: serde_json::json!({"id": self.id}).to_string(),

@@ -32,7 +32,7 @@ impl Actor for EstacionActor {
         info!("Estación {}: {} slots creados", self.id, self.slots.len());
 
         // 2. Crear y arrancar AdministradorRed
-        let admin_red = AdministradorRed::new(ctx.address(), self.addr_procesador_pagos.clone(), self.id).start();
+        let admin_red = AdministradorRed::new(ctx.address(), self.addr_procesador_pagos.clone(), self.id, self.coordinadores.clone()).start();
         self.addr_admin_red = Some(admin_red);
         info!("Estación {}: AdministradorRed iniciado", self.id);
 

@@ -19,28 +19,12 @@ declare -A ESTACION_COORDS=(
     [7004]="0.04 0.04"
 )
 
-pids=()
-
-cleanup() {
-    echo ""
-    echo "[estaciones] Deteniendo todas las estaciones..."
-    for pid in "${pids[@]}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-    wait 2>/dev/null || true
-    echo "[estaciones] Listo."
-}
-trap cleanup EXIT INT TERM
-
 for i in $(seq 0 $((COUNT - 1))); do
     port=$((BASE_PORT + i))
     id=$((port - 7000))
     coords="${ESTACION_COORDS[$port]:-0.01 0.01}"
-    # shellcheck disable=SC2086
-    echo "[estaciones] Iniciando Estacion $id en 127.0.0.1:$port (coords $coords)..."
-    RUST_LOG=info ./target/release/estacion "$id" "$SLOTS" "127.0.0.1:$port" $coords "$COORDS_LIST" "$BANCO_ADDR" &
-    pids+=($!)
+    echo "[estaciones] Abriendo ventana para Estacion $id en 127.0.0.1:$port (coords $coords)..."
+    gnome-terminal --window -- bash -c "cd '$SCRIPT_DIR' && RUST_LOG=info ./target/release/estacion '$id' '$SLOTS' '127.0.0.1:$port' $coords '$COORDS_LIST' '$BANCO_ADDR'; exec bash"
 done
 
-echo "[estaciones] $COUNT estaciones iniciadas. Esperando (Ctrl+C para salir)..."
-wait
+echo "[estaciones] $COUNT ventanas abiertas."

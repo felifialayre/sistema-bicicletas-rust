@@ -178,7 +178,7 @@ impl NodoCoordinador {
                     });
             }
             // Verificar timeout del último Pong
-            if act.ultimo_pong.elapsed() > T_HEARTBEAT_MAX {
+            if act.ultimo_pong.elapsed() > T_HEARTBEAT_MAX && !act.en_eleccion {
                 warn!("Nodo {}: heartbeat timeout — líder no responde, iniciando elección", id);
                 ctx.notify_later(IniciarEleccion, Duration::from_millis(50));
                 act.ajustar_heartbeat(ctx);

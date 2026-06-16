@@ -6,6 +6,7 @@ use network::{conectar, EnviarMensaje, MensajeRecibido, CommunicationHandler, Er
 use std::collections::{HashMap, VecDeque};
 
 use crate::estacion::EstacionActor;
+use crate::persistencia::AlmacenLocal;
 
 #[derive(Message)]
 #[rtype(result = "()")]
@@ -116,16 +117,27 @@ pub struct AdministradorRed {
     handler_coordinador: Option<Addr<CommunicationHandler>>,
     handler_banco: Option<Addr<CommunicationHandler>>,
     pendiente_pago: Option<OperacionEnCurso>,
+    coordinadores: Vec<String>,
+    almacen_local: Option<AlmacenLocal>,
 }
 
 impl AdministradorRed {
-    pub fn new(addr_estacion: Addr<EstacionActor>, addr_banco: String, id_estacion: u32) -> Self {
+    pub fn new(addr_estacion: Addr<EstacionActor>, addr_banco: String, id_estacion: u32, coordinadores: Vec<String>) -> Self {
+        let mut cola_pendientes = VecDeque::new();
+        let almacen_local = AlmacenLocal::new(id_estacion).ok();
+        if let Some(ref almacen) = almacen_local {
+            for linea in almacen.obtener_pendientes() {
+                if let Ok(op) = serde_json::from_str::<OperacionPendiente>(&linea) {
+                    cola_pendientes.push_back(op);
+                }
+            }
+        }
         Self {
             addr_estacion,
             addr_lider: None,
             addr_banco,
             id_estacion,
-            cola_pendientes: VecDeque::new(),
+            cola_pendientes,
             cola_cobros: VecDeque::new(),
             mensajes_pendientes_lider: VecDeque::new(),
             conectado_coordinador: false,
@@ -133,6 +145,8 @@ impl AdministradorRed {
             handler_coordinador: None,
             handler_banco: None,
             pendiente_pago: None,
+            coordinadores,
+            almacen_local,
         }
     }
 
@@ -246,8 +260,37 @@ impl Handler<CoordinadorConectado> for AdministradorRed {
 impl Handler<ErrorConexion> for AdministradorRed {
     type Result = ();
 
-    fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
-        log::warn!("AdministradorRed: error de conexión: {}", msg.error);
+    fn handle(&mut self, msg: ErrorConexion, ctx: &mut Self::Context) {
+        let es_coordinador = self.handler_coordinador.as_ref() == Some(&msg.handler);
+        if es_coordinador {
+            self.handler_coordinador = None;
+            self.conectado_coordinador = false;
+            log::warn!("AdministradorRed: conexión con coordinador perdida: {}", msg.error);
+
+            // Intentar reconectar con el primer coordinador para descubrir el nuevo líder
+            let admin_red = ctx.address();
+            if let Some(coord_addr) = self.coordinadores.first().cloned() {
+                actix::spawn(async move {
+                    match conectar(&coord_addr, admin_red.clone().recipient(), admin_red.recipient()).await {
+                        Ok(handler) => {
+                            handler.do_send(EnviarMensaje {
+                                tipo: "QuienEsLider".to_string(),
+                                contenido: "{}".to_string(),
+                                destino: String::new(),
+                            });
+                            log::info!("AdministradorRed: QuienEsLider enviado a {}", coord_addr);
+                        }
+                        Err(e) => {
+                            log::error!("AdministradorRed: no se pudo reconectar con {}: {}", coord_addr, e);
+                        }
+                    }
+                });
+            }
+        } else {
+            self.handler_banco = None;
+            self.conectado_banco = false;
+            log::warn!("AdministradorRed: conexión con banco perdida: {}", msg.error);
+        }
     }
 }
 
@@ -324,10 +367,18 @@ impl Handler<RegistrarRobo> for AdministradorRed {
             msg.entrada.operacion_id,
         );
 
-        self.cola_pendientes.push_back(OperacionPendiente {
+        let op = OperacionPendiente {
             nueva_entrada: msg.entrada,
             reintentos: 0,
-        });
+        };
+
+        if let Some(ref mut almacen) = self.almacen_local {
+            if let Ok(linea) = serde_json::to_string(&op) {
+                let _ = almacen.agregar_pendiente(&linea);
+            }
+        }
+
+        self.cola_pendientes.push_back(op);
 
         if self.conectado_coordinador {
             self.procesar_cola_pendientes();
@@ -467,6 +518,9 @@ impl Handler<MostrarEstadoRed> for AdministradorRed {
 
 impl AdministradorRed {
     fn procesar_cola_pendientes(&mut self) {
+        if self.handler_coordinador.is_none() {
+            return;
+        }
         while let Some(op) = self.cola_pendientes.front() {
             if let Some(ref handler) = self.handler_coordinador {
                 let op_id = op.nueva_entrada.operacion_id.clone();
@@ -513,6 +567,11 @@ impl AdministradorRed {
         if msg.otorgado {
             info!("AdministradorRed: lock otorgado para operación {}", msg.operacion_id);
             if let Some(op) = self.cola_pendientes.pop_front() {
+                if let Some(ref mut almacen) = self.almacen_local {
+                    if let Ok(linea) = serde_json::to_string(&op) {
+                        let _ = almacen.remover_pendiente(&linea);
+                    }
+                }
                 self.enviar_al_coordinador("LiberarLockLog", match serde_json::to_string(&LiberarLockLog {
                     estacion_id: self.id_estacion,
                     operacion_id: msg.operacion_id.clone(),

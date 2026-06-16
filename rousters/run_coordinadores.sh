@@ -8,19 +8,6 @@ cd "$SCRIPT_DIR"
 BASE_PORT="${1:-9001}"
 COUNT="${2:-3}"
 
-pids=()
-
-cleanup() {
-    echo ""
-    echo "[coordinadores] Deteniendo todos los nodos..."
-    for pid in "${pids[@]}"; do
-        kill "$pid" 2>/dev/null || true
-    done
-    wait 2>/dev/null || true
-    echo "[coordinadores] Listo."
-}
-trap cleanup EXIT INT TERM
-
 # Armar lista de todos los coordinadores (id:addr)
 build_all() {
     local first=1
@@ -58,10 +45,8 @@ for i in $(seq 0 $((COUNT - 1))); do
         fi
     done
 
-    echo "[coordinadores] Iniciando NodoCoordinador $id en $BIND..."
-    RUST_LOG=info ./target/release/nodo_coordinador "$id" "$BIND" "$vecinos" &
-    pids+=($!)
+    echo "[coordinadores] Abriendo ventana para NodoCoordinador $id en $BIND..."
+    gnome-terminal --window -- bash -c "cd '$SCRIPT_DIR' && RUST_LOG=info ./target/release/nodo_coordinador '$id' '$BIND' '$vecinos'; exec bash"
 done
 
-echo "[coordinadores] $COUNT nodos coordinadores iniciados. Esperando (Ctrl+C para salir)..."
-wait
+echo "[coordinadores] $COUNT ventanas abiertas."
