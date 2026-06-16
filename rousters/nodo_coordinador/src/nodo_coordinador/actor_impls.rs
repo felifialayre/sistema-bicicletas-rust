@@ -191,22 +191,20 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
             "QuienEsLider" => {
                 // Si no soy líder y el líder reportado no está conectado,
                 // inicio una elección (líder caído no detectado aún).
-                if self.rol != RolNodo::Lider {
-                    if let Some(lider_id) = self.id_lider {
-                        if lider_id != self.id
-                            && !self.nodos_vecinos.contains_key(&lider_id)
-                            && !self.en_eleccion
-                        {
-                            warn!(
-                                "Nodo {}: QuienEsLider — líder {lider_id} no está conectado, iniciando elección",
-                                self.id
-                            );
-                            ctx.notify_later(
-                                IniciarEleccion,
-                                Duration::from_millis(ELECCION_RETRASO_MS),
-                            );
-                        }
-                    }
+                if self.rol != RolNodo::Lider
+                    && let Some(lider_id) = self.id_lider
+                    && lider_id != self.id
+                    && !self.nodos_vecinos.contains_key(&lider_id)
+                    && !self.en_eleccion
+                {
+                    warn!(
+                        "Nodo {}: QuienEsLider — líder {lider_id} no está conectado, iniciando elección",
+                        self.id
+                    );
+                    ctx.notify_later(
+                        IniciarEleccion,
+                        Duration::from_millis(ELECCION_RETRASO_MS),
+                    );
                 }
                 let lider = self.handle_quien_es_lider();
                 let json = serde_json::to_string(&lider).unwrap_or_default();
