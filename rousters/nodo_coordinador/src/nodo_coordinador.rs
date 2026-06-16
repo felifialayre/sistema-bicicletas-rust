@@ -80,6 +80,8 @@ pub struct NodoCoordinador {
     pub(crate) vecinos_pendientes_log: HashSet<u32>,
     /// Vecinos a los que se envió Eleccion y se espera Ok (Bully).
     pub(crate) esperando_oks: HashSet<u32>,
+    /// Mapping from TCP handler → station_id for connected stations.
+    pub(crate) estaciones_conectadas: HashMap<Addr<CommunicationHandler>, u32>,
 
     /// Handle del intervalo de heartbeat (para cancelarlo).
     heartbeat_handle: Option<SpawnHandle>,
@@ -130,6 +132,7 @@ impl NodoCoordinador {
             logs_recibidos_vecinos: HashMap::new(),
             vecinos_pendientes_log: HashSet::new(),
             esperando_oks: HashSet::new(),
+            estaciones_conectadas: HashMap::new(),
             heartbeat_handle: None,
             ultimo_pong: Instant::now(),
         }

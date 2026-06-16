@@ -22,7 +22,10 @@ const DEMORA_MERGE_S: u64 = 5;
 const ELECCION_RETRASO_MS: u64 = 100;
 
 use super::{IniciarEleccion, NodoCoordinador, NotificarFalloNodo};
-use crate::gestor_log::{ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoOtorgar};
+use crate::gestor_log::{
+    ForzarLiberacion, ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoLiberacion,
+    ResultadoOtorgar,
+};
 use crate::gestor_registro::ActualizarEstado;
 
 #[derive(Message)]
@@ -161,6 +164,10 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                 });
             }
             "RegistrarEstacion" => {
+                if let Ok(reg) = serde_json::from_str::<RegistrarEstacion>(&msg.contenido) {
+                    self.estaciones_conectadas
+                        .insert(handler.clone(), reg.estacion_id);
+                }
                 let soy_lider = self.rol == RolNodo::Lider || self.id_lider == Some(self.id);
                 if !soy_lider {
                     if let Some(lider_id) = self.id_lider
@@ -248,6 +255,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
             }
             "PedirLockLog" => {
                 if let Ok(lock) = serde_json::from_str::<PedirLockLog>(&msg.contenido) {
+                    self.estaciones_conectadas
+                        .insert(handler.clone(), lock.estacion_id);
                     if self.rol != RolNodo::Lider {
                         let json = serde_json::to_string(&RespuestaLockLog {
                             operacion_id: lock.operacion_id,
@@ -327,6 +336,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
             }
             "LiberarLockLog" => {
                 if let Ok(lib) = serde_json::from_str::<LiberarLockLog>(&msg.contenido) {
+                    self.estaciones_conectadas
+                        .insert(handler.clone(), lib.estacion_id);
                     if self.rol != RolNodo::Lider {
                         return;
                     }
@@ -338,8 +349,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         .and_then(|rid| self.nodos_vecinos.get(&rid))
                         .cloned();
                     actix::spawn(async move {
-                        if let Some(addr) = gestor_log
-                            && addr
+                        if let Some(addr) = gestor_log {
+                            match addr
                                 .send(ProcesarLiberacion {
                                     estacion_id: lib.estacion_id,
                                     operacion_id: lib.operacion_id.clone(),
@@ -347,38 +358,58 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                     nueva_entrada: lib.nueva_entrada,
                                 })
                                 .await
-                                .is_ok()
-                        {
-                            info!(
-                                "Coordinador: lock liberado por estación {} (op {})",
-                                lib.estacion_id, lib.operacion_id
-                            );
-                            if let Some(rh) = handler_replica
-                                && let Ok(rep_json) = serde_json::to_string(&ReplicarEntrada {
-                                    entrada: entrada_replica,
-                                })
                             {
-                                rh.do_send(EnviarMensaje {
-                                    tipo: "ReplicarEntrada".to_string(),
-                                    contenido: rep_json,
-                                    destino: String::new(),
-                                });
+                                Ok(ResultadoLiberacion::Liberado(_)) => {
+                                    info!(
+                                        "Coordinador: lock liberado por estación {} (op {})",
+                                        lib.estacion_id, lib.operacion_id
+                                    );
+                                    if let Some(rh) = handler_replica
+                                        && let Ok(rep_json) =
+                                            serde_json::to_string(&ReplicarEntrada {
+                                                entrada: entrada_replica,
+                                            })
+                                    {
+                                        rh.do_send(EnviarMensaje {
+                                            tipo: "ReplicarEntrada".to_string(),
+                                            contenido: rep_json,
+                                            destino: String::new(),
+                                        });
+                                    }
+                                    let json = serde_json::to_string(&LockLiberado {
+                                        operacion_id: lib.operacion_id.clone(),
+                                        exito: true,
+                                    })
+                                    .unwrap_or_default();
+                                    handler_clone.do_send(EnviarMensaje {
+                                        tipo: "LockLiberado".to_string(),
+                                        contenido: json,
+                                        destino: String::new(),
+                                    });
+                                }
+                                Ok(ResultadoLiberacion::Ignorado) => {
+                                    info!(
+                                        "Coordinador: liberación ignorada para estación {} (op {}) — holder no coincide",
+                                        lib.estacion_id, lib.operacion_id
+                                    );
+                                    let json = serde_json::to_string(&LockLiberado {
+                                        operacion_id: lib.operacion_id.clone(),
+                                        exito: false,
+                                    })
+                                    .unwrap_or_default();
+                                    handler_clone.do_send(EnviarMensaje {
+                                        tipo: "LockLiberado".to_string(),
+                                        contenido: json,
+                                        destino: String::new(),
+                                    });
+                                }
+                                _ => {
+                                    info!(
+                                        "Coordinador: error al liberar lock de estación {} (op {})",
+                                        lib.estacion_id, lib.operacion_id
+                                    );
+                                }
                             }
-                            let json = serde_json::to_string(&LockLiberado {
-                                operacion_id: lib.operacion_id.clone(),
-                                exito: true,
-                            })
-                            .unwrap_or_default();
-                            handler_clone.do_send(EnviarMensaje {
-                                tipo: "LockLiberado".to_string(),
-                                contenido: json,
-                                destino: String::new(),
-                            });
-                        } else {
-                            info!(
-                                "Coordinador: fallo al liberar lock de estación {} (op {})",
-                                lib.estacion_id, lib.operacion_id
-                            );
                         }
                     });
                 }
@@ -394,6 +425,28 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                             entradas: vec![rep.entrada],
                         });
                     }
+                }
+            }
+            "ForzarLiberacionLock" => {
+                let estacion_id = serde_json::from_str::<std::collections::HashMap<String, u32>>(
+                    &msg.contenido,
+                )
+                .ok()
+                .and_then(|m| m.get("estacion_id").copied())
+                .or_else(|| self.estaciones_conectadas.get(&handler).copied());
+
+                if let Some(eid) = estacion_id {
+                    info!(
+                        "Coordinador: forzando liberación de lock para estación {}",
+                        eid
+                    );
+                    if let Some(ref gestor_log) = self.gestor_log {
+                        gestor_log.do_send(ForzarLiberacion { estacion_id: eid });
+                    }
+                } else {
+                    warn!(
+                        "Coordinador: ForzarLiberacionLock sin estacion_id y sin handler conocido"
+                    );
                 }
             }
             "ConsultarDisponibilidadCercana" => {
@@ -526,6 +579,7 @@ impl Handler<ErrorConexion> for NodoCoordinador {
             .map(|(id, _)| *id);
 
         self.nodos_vecinos.retain(|_, h| h != &msg.handler);
+        let _estacion_caida = self.estaciones_conectadas.remove(&msg.handler);
 
         match caido {
             Some(id) => warn!("Nodo {}: se cayó la conexión con el vecino {}", self.id, id),
@@ -691,6 +745,11 @@ impl Handler<LiberarLockLog> for NodoCoordinador {
             });
         }
         let gestor_log = self.gestor_log.clone();
+        let entrada_replica = msg.nueva_entrada.clone();
+        let handler_replica = self
+            .id_replica
+            .and_then(|rid| self.nodos_vecinos.get(&rid))
+            .cloned();
         Box::pin(async move {
             if let Some(addr) = gestor_log {
                 match addr
@@ -702,11 +761,24 @@ impl Handler<LiberarLockLog> for NodoCoordinador {
                     })
                     .await
                 {
-                    Ok(_) => LockLiberado {
-                        operacion_id: msg.operacion_id,
-                        exito: true,
-                    },
-                    Err(_) => LockLiberado {
+                    Ok(ResultadoLiberacion::Liberado(_)) => {
+                        if let Some(rh) = handler_replica
+                            && let Ok(rep_json) = serde_json::to_string(&ReplicarEntrada {
+                                entrada: entrada_replica,
+                            })
+                        {
+                            rh.do_send(EnviarMensaje {
+                                tipo: "ReplicarEntrada".to_string(),
+                                contenido: rep_json,
+                                destino: String::new(),
+                            });
+                        }
+                        LockLiberado {
+                            operacion_id: msg.operacion_id,
+                            exito: true,
+                        }
+                    }
+                    _ => LockLiberado {
                         operacion_id: msg.operacion_id,
                         exito: false,
                     },

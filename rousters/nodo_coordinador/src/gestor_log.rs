@@ -58,6 +58,13 @@ pub struct ImportarEntradas {
     pub entradas: Vec<EntradaLog>,
 }
 
+/// Solicitud para forzar la liberación del lock (cuando una estación cae).
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ForzarLiberacion {
+    pub estacion_id: u32,
+}
+
 /// Sub-actor del `NodoCoordinador` responsable del lock distribuido
 /// y del log global de operaciones.
 ///
@@ -237,6 +244,45 @@ impl Handler<ImportarEntradas> for GestorLog {
             }
         }
         self.reconstruir_estado();
+    }
+}
+
+/// Fuerza la liberación del lock si la estación indicada lo posee.
+/// Se usa cuando una estación cae y nunca libera el lock.
+/// Libera el lock y remueve las entradas en cola de la estación caída,
+/// pero NO otorga el lock automáticamente al siguiente — la próxima
+/// estación debe solicitarlo explícitamente.
+impl Handler<ForzarLiberacion> for GestorLog {
+    type Result = ();
+
+    fn handle(&mut self, msg: ForzarLiberacion, _: &mut Context<Self>) {
+        let liberado = match &self.lock_holder {
+            Some(holder) if holder.estacion_id == msg.estacion_id => {
+                info!(
+                    "GestorLog: forzando liberación de lock de estación {} (op {})",
+                    msg.estacion_id, holder.operacion_id
+                );
+                self.lock_holder = None;
+                true
+            }
+            _ => {
+                info!(
+                    "GestorLog: estación {} no posee el lock, ignorando liberación forzada",
+                    msg.estacion_id
+                );
+                false
+            }
+        };
+
+        if liberado {
+            let prev_len = self.cola_espera.len();
+            self.cola_espera.retain(|(eid, _)| *eid != msg.estacion_id);
+            let removidas = prev_len - self.cola_espera.len();
+            info!(
+                "GestorLog: lock libre tras liberación forzada (removidas {removidas} entradas de estación {} de la cola)",
+                msg.estacion_id
+            );
+        }
     }
 }
 
