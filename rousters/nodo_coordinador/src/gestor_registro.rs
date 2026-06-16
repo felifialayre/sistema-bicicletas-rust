@@ -4,6 +4,7 @@ use common::{
     types::{Coordenadas, EstadoSlotsEstacion, InfoEstacionDisponibilidad, InfoEstacionRegistrada},
 };
 use log::info;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// Solicitud para registrar una estación en el coordinador.
@@ -24,6 +25,21 @@ pub struct ActualizarEstado {
     pub slots_ocupados: u32,
     pub timestamp: u64,
 }
+
+/// Snapshot completo del registro. Sirve como resultado de `ObtenerRegistro`
+/// y como payload que el líder replica a la réplica vía el mensaje TCP
+/// `SyncRegistro`.
+#[derive(Message, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct SincronizarRegistro {
+    pub estaciones_registradas: HashMap<u32, InfoEstacionRegistrada>,
+    pub cache_estado_estaciones: HashMap<u32, EstadoSlotsEstacion>,
+}
+
+/// Pide el snapshot completo del registro (el líder lo usa para replicarlo).
+#[derive(Message)]
+#[rtype(result = "SincronizarRegistro")]
+pub struct ObtenerRegistro;
 
 /// Sub-actor del `NodoCoordinador` responsable del registro de estaciones
 /// y del caché de estado de slots.
@@ -162,6 +178,34 @@ impl Handler<ActualizarEstado> for GestorRegistro {
                 timestamp: msg.timestamp,
             },
         );
+    }
+}
+
+/// Devuelve un snapshot completo del registro para que el líder lo replique.
+impl Handler<ObtenerRegistro> for GestorRegistro {
+    type Result = MessageResult<ObtenerRegistro>;
+
+    fn handle(&mut self, _msg: ObtenerRegistro, _ctx: &mut Self::Context) -> Self::Result {
+        MessageResult(SincronizarRegistro {
+            estaciones_registradas: self.estaciones_registradas.clone(),
+            cache_estado_estaciones: self.cache_estado_estaciones.clone(),
+        })
+    }
+}
+
+/// Reemplaza el registro por el snapshot recibido del líder.
+/// Se usa cuando este nodo es réplica (o acaba de pasar a líder).
+impl Handler<SincronizarRegistro> for GestorRegistro {
+    type Result = ();
+
+    fn handle(&mut self, msg: SincronizarRegistro, _ctx: &mut Self::Context) {
+        info!(
+            "GestorRegistro: SyncRegistro recibido ({} estaciones, {} en caché)",
+            msg.estaciones_registradas.len(),
+            msg.cache_estado_estaciones.len()
+        );
+        self.estaciones_registradas = msg.estaciones_registradas;
+        self.cache_estado_estaciones = msg.cache_estado_estaciones;
     }
 }
 

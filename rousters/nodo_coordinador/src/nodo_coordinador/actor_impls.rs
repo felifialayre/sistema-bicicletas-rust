@@ -31,7 +31,7 @@ use crate::gestor_log::{
     ForzarLiberacion, ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoLiberacion,
     ResultadoOtorgar, ResultadoVerificacionLock,
 };
-use crate::gestor_registro::ActualizarEstado;
+use crate::gestor_registro::{ActualizarEstado, ObtenerRegistro, SincronizarRegistro};
 
 /// Señal interna para iniciar la recuperación de estado global post-elección.
 #[derive(Message)]
@@ -55,6 +55,31 @@ pub struct PayloadLogCompleto {
 pub struct RespuestaLog<'a> {
     pub nodo_id: u32,
     pub entradas: &'a Vec<EntradaLog>,
+}
+
+impl NodoCoordinador {
+    pub(crate) fn replicar_registro_a_replica(&self) {
+        let Some(gestor_reg) = self.gestor_registro.clone() else {
+            return;
+        };
+        let Some(rid) = self.id_replica else {
+            return;
+        };
+        let Some(handler_replica) = self.nodos_vecinos.get(&rid).cloned() else {
+            return;
+        };
+        actix::spawn(async move {
+            if let Ok(snap) = gestor_reg.send(ObtenerRegistro).await
+                && let Ok(json) = serde_json::to_string(&snap)
+            {
+                handler_replica.do_send(EnviarMensaje {
+                    tipo: "SyncRegistro".to_string(),
+                    contenido: json,
+                    destino: String::new(),
+                });
+            }
+        });
+    }
 }
 
 impl Actor for NodoCoordinador {
@@ -199,6 +224,7 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         });
                         info!("Nodo {}: registrada estación {}", self.id, reg.estacion_id);
                     }
+                    self.replicar_registro_a_replica();
                     let gestor_reg = self.gestor_registro.clone();
                     let handler_clone2 = handler;
                     let coords = reg.coordenadas;
@@ -261,6 +287,7 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         timestamp: est.timestamp,
                     });
                 }
+                self.replicar_registro_a_replica();
             }
             "PedirLockLog" => {
                 if let Ok(lock) = serde_json::from_str::<PedirLockLog>(&msg.contenido) {
@@ -457,6 +484,18 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                             entradas: vec![rep.entrada],
                         });
                     }
+                }
+            }
+            "SyncRegistro" => {
+                if let Ok(snap) = serde_json::from_str::<SincronizarRegistro>(&msg.contenido)
+                    && let Some(ref gestor_registro) = self.gestor_registro
+                {
+                    info!(
+                        "Coordinador {}: réplica recibe SyncRegistro ({} estaciones)",
+                        self.id,
+                        snap.estaciones_registradas.len()
+                    );
+                    gestor_registro.do_send(snap);
                 }
             }
             "ForzarLiberacionLock" => {
