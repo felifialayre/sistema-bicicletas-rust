@@ -145,8 +145,8 @@ else
     cat "$COORD_LOG"
     echo ""
 
-    ROBOS=$(grep -c "RoboDetectado" "$COORD_LOG" 2>/dev/null || echo "0")
-    ALQUILERES=$(grep -c "Alquiler" "$COORD_LOG" 2>/dev/null || echo "0")
+    ROBOS=$(grep -c "RoboDetectado" "$COORD_LOG" 2>/dev/null || true)
+    ALQUILERES=$(grep -c "Alquiler" "$COORD_LOG" 2>/dev/null || true)
 
     if [ "$ROBOS" -ge 1 ]; then
         pass "RoboDetectado encontrado en log del coordinador ($ROBOS entrada(s))"
