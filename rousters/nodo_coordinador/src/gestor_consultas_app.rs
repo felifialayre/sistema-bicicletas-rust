@@ -53,6 +53,8 @@ mod tests {
     use actix::Actor;
     use common::{messages::ConsultarDisponibilidadCercana, types::Coordenadas};
 
+    /// Verifica que `GestorConsultasApp` delega correctamente en `GestorRegistro`
+    /// y devuelve las estaciones cercanas registradas.
     #[actix_rt::test]
     async fn test_delegacion_asincronica_consultas() {
         let registro = GestorRegistro::new(5.0).start();

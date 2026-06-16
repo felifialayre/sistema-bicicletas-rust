@@ -19,11 +19,14 @@ use crate::administrador_red::{
 };
 use crate::slot_actor::SlotActor;
 
+/// Intervalo en segundos entre verificaciones periódicas de bicicletas robadas (10 min).
 const INTERVALO_VERIFICACION_ROBOS: Duration = Duration::from_secs(600);
 
 impl Actor for EstacionActor {
     type Context = Context<Self>;
 
+    /// Punto de entrada del actor. Inicializa slots, administrador de red, acceptor TCP,
+    /// se conecta al coordinador y programa la verificación periódica de robos.
     fn started(&mut self, ctx: &mut Self::Context) {
         info!("Estación {}: iniciando slots, acceptor y red", self.id);
 
@@ -91,6 +94,7 @@ impl Actor for EstacionActor {
         });
     }
 
+    /// Se ejecuta al detener el actor. Loguea el evento de parada.
     fn stopping(&mut self, _ctx: &mut Self::Context) -> Running {
         info!("Estación {}: deteniéndose", self.id);
         Running::Stop
@@ -326,6 +330,8 @@ impl Handler<MostrarEstadoRed> for EstacionActor {
 }
 
 impl EstacionActor {
+    /// Procesa un mensaje TCP de `SolicitarAlquiler`: ejecuta el alquiler localmente,
+    /// encola la operación completa en `AdministradorRed` y responde al cliente.
     fn handle_solicitar_alquiler_msg(&mut self, msg: &MensajeRecibido) {
         let handler = msg.handler.clone();
         if let Ok(req) = serde_json::from_str::<SolicitarAlquiler>(&msg.contenido) {
@@ -358,6 +364,8 @@ impl EstacionActor {
         }
     }
 
+    /// Procesa un mensaje TCP de `SolicitarDevolucion`: ejecuta la devolución localmente,
+    /// encola la operación completa en `AdministradorRed` y responde al cliente.
     fn handle_solicitar_devolucion_msg(&mut self, msg: &MensajeRecibido) {
         let handler = msg.handler.clone();
         if let Ok(req) = serde_json::from_str::<SolicitarDevolucion>(&msg.contenido) {
@@ -387,6 +395,8 @@ impl EstacionActor {
         }
     }
 
+    /// Procesa un mensaje `InfoLider`: actualiza la dirección del líder, conecta
+    /// el administrador de red y envía el registro y estado inicial al coordinador.
     fn handle_info_lider_msg(&mut self, msg: &MensajeRecibido) {
         if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
             self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
@@ -433,6 +443,7 @@ impl EstacionActor {
         }
     }
 
+    /// Envía el estado actual de slots (libres/ocupados) al coordinador vía `AdministradorRed`.
     fn notificar_estado_al_coordinador(&self) {
         if let Some(ref admin) = self.addr_admin_red {
             let libres = u32::try_from(

@@ -12,35 +12,51 @@ use network::{conectar, CommunicationHandler, EnviarMensaje, ErrorConexion, Mens
 use std::cmp::Ordering;
 use std::io::{self, Write};
 
+/// Mensaje interno para establecer el handler de comunicación con el líder.
 struct SetHandlerLider(Addr<CommunicationHandler>);
 
 impl Message for SetHandlerLider {
     type Result = ();
 }
 
+/// Mensaje interno para obtener la lista de estaciones disponibles en caché.
 #[derive(Message)]
 #[rtype(result = "Vec<InfoEstacionDisponibilidad>")]
 struct GetEstaciones;
 
+/// Mensaje interno para obtener información del préstamo activo (bici_id, addr_tcp).
 #[derive(Message)]
 #[rtype(result = "Option<(u32, String)>")]
 struct GetPrestamoInfo;
 
+/// Mensaje interno para obtener las coordenadas actuales del usuario.
 #[derive(Message)]
 #[rtype(result = "Coordenadas")]
 struct GetCoordenadas;
 
+/// Mensaje interno para actualizar las coordenadas del usuario.
 #[derive(Message)]
 #[rtype(result = "()")]
 struct SetCoordenadas(Coordenadas);
 
+/// Actor principal de la aplicación de usuario.
+///
+/// Gestiona la interacción del usuario con el sistema de bicicletas compartidas:
+/// consulta de estaciones cercanas, alquiler y devolución de bicicletas.
 pub struct AppUsuario {
+    /// Identificador único del usuario.
     pub(crate) usuario_id: u32,
+    /// Coordenadas geográficas actuales del usuario.
     pub(crate) coordenadas: Coordenadas,
+    /// Direcciones de los nodos coordinadores conocidos.
     pub(crate) nodos_coordinador: Vec<String>,
+    /// Dirección TCP del líder actual, si se conoce.
     pub(crate) addr_lider_actual: Option<String>,
+    /// Préstamo activo del usuario, si existe.
     pub(crate) prestamo_activo: Option<PrestamoActivo>,
+    /// Caché de estaciones disponibles recibidas del líder.
     estaciones_disponibles: Vec<InfoEstacionDisponibilidad>,
+    /// Handler de comunicación con el líder.
     handler_lider: Option<Addr<CommunicationHandler>>,
 }
 
@@ -86,6 +102,8 @@ impl Actor for AppUsuario {
     type Context = Context<Self>;
 
     #[allow(clippy::too_many_lines)]
+    /// Punto de entrada del actor. Conecta con el coordinador, envía `QuienEsLider`,
+    /// y lanza el loop interactivo de menú por consola.
     fn started(&mut self, ctx: &mut Self::Context) {
         info!(
             "AppUsuario {}: iniciando, coordenadas {:?}",
@@ -231,6 +249,7 @@ impl Actor for AppUsuario {
     }
 }
 
+/// Ordena las estaciones por distancia euclídea aproximada a las coordenadas dadas.
 fn ordenar_estaciones_por_distancia(
     estaciones: &mut [InfoEstacionDisponibilidad],
     coords: &Coordenadas,
@@ -249,6 +268,7 @@ fn ordenar_estaciones_por_distancia(
     });
 }
 
+/// Obtiene las estaciones en caché, las ordena por distancia y devuelve la más cercana.
 async fn seleccionar_estacion_cercana(
     addr: &Addr<AppUsuario>,
 ) -> Option<InfoEstacionDisponibilidad> {
@@ -271,6 +291,7 @@ async fn seleccionar_estacion_cercana(
     Some(est)
 }
 
+/// Conecta a una estación por TCP y envía un mensaje (alquiler o devolución).
 async fn enviar_a_estacion(
     addr: &Addr<AppUsuario>,
     addr_tcp: &str,
@@ -314,6 +335,7 @@ async fn leer_linea() -> Option<String> {
 
 // Mensajes internos ---------------------------------------------
 
+/// Mensaje interno que dispara una consulta de estaciones cercanas al líder.
 #[derive(Message)]
 #[rtype(result = "()")]
 struct ConsultarEstaciones;

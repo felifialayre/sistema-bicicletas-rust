@@ -14,54 +14,76 @@ use std::collections::{HashMap, VecDeque};
 use crate::estacion::EstacionActor;
 use crate::persistencia::AlmacenLocal;
 
+/// Mensaje interno para registrar un evento de robo de bicicleta.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct RegistrarRobo {
     #[allow(dead_code)]
+    /// Mapa de estado actualizado de bicicletas tras el robo.
     pub estado_actualizado: HashMap<u32, EstadoBici>,
+    /// Entrada de log que describe el evento de robo.
     pub entrada: EntradaLog,
 }
 
+/// Mensaje interno para conectarse al coordinador/líder del clúster.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ConectarCoordinador {
+    /// Dirección TCP del coordinador a conectar.
     pub addr_tcp: String,
 }
 
+/// Mensaje interno que inicia el flujo completo de alquiler (preautorización + lock).
 #[derive(Message, Clone)]
 #[rtype(result = "()")]
 pub struct SolicitarAlquilerCompleto {
+    /// Identificador del usuario que alquila.
     pub usuario_id: u32,
+    /// Identificador de la bicicleta a alquilar.
     pub bici_id: u32,
+    /// Slot donde está la bicicleta.
     #[allow(dead_code)]
     pub slot_id: u32,
+    /// Identificador de transacción único.
     pub transaccion_id: String,
+    /// Monto preautorizado para el alquiler.
     pub monto_preautorizado: f64,
 }
 
+/// Mensaje interno para enviar un mensaje al líder.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct EnviarAlLider {
+    /// Tipo de mensaje a enviar.
     pub tipo: String,
+    /// Contenido serializado del mensaje.
     pub contenido: String,
 }
 
+/// Mensaje interno que inicia el flujo completo de devolución (cobro + lock).
 #[derive(Message)]
 #[rtype(result = "()")]
 #[allow(dead_code)]
 pub struct SolicitarDevolucionCompleto {
+    /// Identificador del usuario.
     pub usuario: u32,
+    /// Identificador de la bicicleta a devolver.
     pub bici: u32,
+    /// Slot de destino.
     pub slot: u32,
+    /// Identificador de transacción único.
     pub transaccion_id: String,
 }
 
+/// Mensaje interno para alternar el estado de conexión (online/offline).
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ToggleConexion {
+    /// `true` para conectar, `false` para desconectar.
     pub conectado: bool,
 }
 
+/// Mensaje interno para mostrar el estado de la red por consola.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct MostrarEstadoRed;
@@ -74,6 +96,7 @@ enum OperacionEnCurso {
 }
 
 impl OperacionEnCurso {
+    /// Devuelve el identificador de bicicleta asociado a la operación en curso.
     const fn bici_id(&self) -> u32 {
         match self {
             Self::Alquiler(m) => m.bici_id,
@@ -81,6 +104,7 @@ impl OperacionEnCurso {
         }
     }
 
+    /// Convierte la operación en curso en una `EntradaLog` para persistir en el log distribuido.
     fn a_entrada(&self, estacion_id: u32) -> EntradaLog {
         match self {
             Self::Alquiler(m) => EntradaLog {
@@ -107,24 +131,42 @@ impl OperacionEnCurso {
 
 /// Actor interno de la estación que gestiona toda comunicación externa.
 pub struct AdministradorRed {
+    /// Dirección del actor `EstacionActor` para enviarle mensajes.
     #[allow(dead_code)]
     pub(crate) addr_estacion: Addr<EstacionActor>,
+    /// Dirección TCP del líder actual, si se conoce.
     pub(crate) addr_lider: Option<String>,
+    /// Dirección TCP del banco.
     pub(crate) addr_banco: String,
+    /// Cola de operaciones pendientes de confirmación en el log distribuido.
     pub(crate) cola_pendientes: VecDeque<OperacionPendiente>,
+    /// Cola de cobros pendientes por procesar (offline devolución).
     pub(crate) cola_cobros: VecDeque<CobroPendiente>,
+    /// Mensajes encolados para enviar al líder cuando se restablezca la conexión.
     pub(crate) mensajes_pendientes_lider: VecDeque<(String, String)>,
+    /// `true` si hay conexión activa con el coordinador.
     pub(crate) conectado_coordinador: bool,
+    /// `true` si hay conexión activa con el banco.
     pub(crate) conectado_banco: bool,
+    /// Identificador de la estación dueña de este administrador.
     pub id_estacion: u32,
+    /// Handler de comunicación con el coordinador/líder.
     handler_coordinador: Option<Addr<CommunicationHandler>>,
+    /// Handler de comunicación con el banco.
     handler_banco: Option<Addr<CommunicationHandler>>,
+    /// Operación (alquiler/devolución) en espera de respuesta de pago.
     pendiente_pago: Option<OperacionEnCurso>,
+    /// Lista de direcciones de coordinadores conocidos para reconexión.
     coordinadores: Vec<String>,
+    /// Almacén local para Store and Forward (persistencia JSONL).
     almacen_local: Option<AlmacenLocal>,
 }
 
 impl AdministradorRed {
+    /// Crea un nuevo `AdministradorRed`.
+    ///
+    /// Carga automáticamente las operaciones pendientes desde el almacén local
+    /// (Store and Forward) si existe.
     pub fn new(
         addr_estacion: Addr<EstacionActor>,
         addr_banco: String,
@@ -158,6 +200,7 @@ impl AdministradorRed {
         }
     }
 
+    /// Envía un mensaje al banco si hay conexión activa.
     fn enviar_al_banco(&self, tipo: &str, contenido: String) {
         if let Some(ref handler) = self.handler_banco {
             handler.do_send(EnviarMensaje {
@@ -170,6 +213,7 @@ impl AdministradorRed {
         }
     }
 
+    /// Envía un mensaje al coordinador/líder si hay conexión activa.
     fn enviar_al_coordinador(&self, tipo: &str, contenido: String) {
         if let Some(ref handler) = self.handler_coordinador {
             handler.do_send(EnviarMensaje {
@@ -210,6 +254,7 @@ impl Actor for AdministradorRed {
     }
 }
 
+/// Mensaje interno que notifica que se estableció conexión con el banco.
 struct BancoConectado(Addr<CommunicationHandler>);
 
 impl actix::Message for BancoConectado {
@@ -262,6 +307,7 @@ impl Handler<ConectarCoordinador> for AdministradorRed {
     }
 }
 
+/// Mensaje interno que notifica que se estableció conexión con el coordinador.
 struct CoordinadorConectado(Addr<CommunicationHandler>);
 
 impl actix::Message for CoordinadorConectado {
@@ -612,6 +658,8 @@ impl Handler<MostrarEstadoRed> for AdministradorRed {
 }
 
 impl AdministradorRed {
+    /// Procesa la cola de operaciones pendientes solicitando un lock de log
+    /// para la primera operación encolada.
     fn procesar_cola_pendientes(&self) {
         if self.handler_coordinador.is_none() {
             return;
@@ -634,6 +682,7 @@ impl AdministradorRed {
         }
     }
 
+    /// Procesa la cola de cobros pendientes enviando el primero al banco.
     fn procesar_cola_cobros(&self) {
         while let Some(cobro) = self.cola_cobros.front() {
             if let Some(ref handler) = self.handler_banco {
@@ -654,6 +703,8 @@ impl AdministradorRed {
         }
     }
 
+    /// Procesa la respuesta a una solicitud de lock de log.
+    /// Si se otorga, desencola la operación pendiente y envía `LiberarLockLog`.
     fn handle_respuesta_lock_log(&mut self, msg: RespuestaLockLog) {
         if msg.otorgado {
             info!(
@@ -685,6 +736,7 @@ impl AdministradorRed {
         }
     }
 
+    /// Procesa la notificación de que un lock fue liberado e intenta procesar la siguiente operación.
     fn handle_lock_liberado(&self, msg: &LockLiberado) {
         info!(
             "AdministradorRed: lock liberado para operación {}, éxito={}",

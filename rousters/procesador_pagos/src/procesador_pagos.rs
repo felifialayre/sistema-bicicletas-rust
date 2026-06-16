@@ -37,6 +37,7 @@ impl ProcesadorPagos {
         }
     }
 
+    /// Procesa una preautorización: registra la transacción como `Preautorizada`.
     fn handle_preautorizar(&mut self, msg: &PreautorizarPago) -> RespuestaPago {
         if self
             .transacciones
@@ -83,6 +84,8 @@ impl ProcesadorPagos {
         }
     }
 
+    /// Procesa un cobro: cambia la transacción de `Preautorizada` a `Cobrada`.
+    /// Si la transacción no existe (offline), la auto-crea como cobrada.
     fn handle_cobrar(&mut self, msg: &CobrarPago) -> RespuestaPago {
         let tid = msg.transaccion_id.to_string();
         if let Some(tx) = self.transacciones.get_mut(&tid) {
@@ -152,6 +155,7 @@ impl ProcesadorPagos {
         }
     }
 
+    /// Procesa una cancelación: cambia la transacción al estado `Cancelada`.
     fn handle_cancelar(&mut self, msg: &CancelarPago) -> RespuestaPago {
         let tid = msg.transaccion_id.to_string();
         match self.transacciones.get_mut(&tid) {
@@ -175,6 +179,7 @@ impl ProcesadorPagos {
 impl Actor for ProcesadorPagos {
     type Context = Context<Self>;
 
+    /// Punto de entrada del actor. Inicia el acceptor TCP para recibir conexiones entrantes.
     fn started(&mut self, ctx: &mut Self::Context) {
         let bind_addr = self.addr_tcp.clone();
         let invocador = ctx.address().recipient();

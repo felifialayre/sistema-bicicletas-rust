@@ -8,15 +8,24 @@ use tokio::net::TcpListener;
 /// Cada conexión aceptada se delega a un [`CommunicationHandler`] para su
 /// procesamiento bidireccional.
 pub struct Acceptor {
+    /// Dirección TCP donde escuchar conexiones entrantes.
     #[allow(dead_code)]
     bind_addr: String,
+    /// Destino al que reenviar los mensajes recibidos de cada conexión.
     #[allow(dead_code)]
     invocador: Recipient<MensajeRecibido>,
+    /// Destino para notificar errores de conexión.
     #[allow(dead_code)]
     notificar_error: Recipient<ErrorConexion>,
 }
 
 impl Acceptor {
+    /// Crea un nuevo `Acceptor`.
+    ///
+    /// # Arguments
+    /// - `bind_addr`: dirección TCP a la que bindearse (ej: `"0.0.0.0:8080"`).
+    /// - `dir_invocador`: destinatario de los mensajes recibidos.
+    /// - `notificar_error`: destinatario de los errores de conexión.
     #[must_use]
     pub const fn new(
         bind_addr: String,
@@ -34,6 +43,8 @@ impl Acceptor {
 impl Actor for Acceptor {
     type Context = Context<Self>;
 
+    /// Punto de entrada del actor. Bindea el `TcpListener` y entra en un loop
+    /// de aceptación, creando un `CommunicationHandler` por cada conexión entrante.
     fn started(&mut self, _ctx: &mut Self::Context) {
         let local_addr = self.bind_addr.clone();
         let dir_invocador = self.invocador.clone();
@@ -89,6 +100,7 @@ mod tests {
         type Context = Context<Self>;
     }
 
+    /// Reenvía cada `MensajeRecibido` por el canal de test.
     impl Handler<MensajeRecibido> for Sonda {
         type Result = ();
         fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
@@ -96,6 +108,7 @@ mod tests {
         }
     }
 
+    /// Ignora errores de conexión durante los tests.
     impl Handler<ErrorConexion> for Sonda {
         type Result = ();
         fn handle(&mut self, _msg: ErrorConexion, _ctx: &mut Self::Context) {}

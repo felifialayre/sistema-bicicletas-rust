@@ -1,6 +1,8 @@
 use common::types::EntradaLog;
 use std::collections::HashMap;
 
+/// Combina múltiples logs (propio + vecinos) en uno solo, descartando entradas
+/// duplicadas por `operacion_id` y ordenando por `timestamp`.
 pub fn merge_logs(logs: Vec<Vec<EntradaLog>>) -> Vec<EntradaLog> {
     let mut por_operacion: HashMap<String, EntradaLog> = HashMap::new();
 
@@ -23,6 +25,7 @@ mod tests {
     use super::*;
     use common::types::TipoEvento;
 
+    /// Crea una `EntradaLog` de prueba con los campos dados.
     fn entrada(operacion_id: &str, bici_id: u32, timestamp: u64, tipo: TipoEvento) -> EntradaLog {
         EntradaLog {
             operacion_id: operacion_id.to_string(),
