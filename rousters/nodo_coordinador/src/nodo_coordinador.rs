@@ -9,11 +9,15 @@ mod actor_impls;
 mod logica_negocio;
 mod message_handlers;
 
-use actix::{Addr, Message};
+use actix::{Addr, AsyncContext, Message, SpawnHandle};
 use common::RolNodo;
-use log::info;
-use network::CommunicationHandler;
+use log::{info, warn};
+use network::{CommunicationHandler, EnviarMensaje};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+pub(crate) const T_HEARTBEAT: Duration = Duration::from_secs(1);
+pub(crate) const T_HEARTBEAT_MAX: Duration = Duration::from_secs(3);
 
 use crate::gestor_consultas_app::GestorConsultasApp;
 use crate::gestor_lider::GestorLider;
@@ -75,6 +79,11 @@ pub struct NodoCoordinador {
     pub(crate) vecinos_pendientes_log: HashSet<u32>,
     /// Vecinos a los que se envió Eleccion y se espera Ok (Bully).
     pub(crate) esperando_oks: HashSet<u32>,
+
+    /// Handle del intervalo de heartbeat (para cancelarlo).
+    heartbeat_handle: Option<SpawnHandle>,
+    /// Última vez que se recibió un Pong del líder.
+    ultimo_pong: Instant,
 }
 
 impl NodoCoordinador {
@@ -119,6 +128,8 @@ impl NodoCoordinador {
             logs_recibidos_vecinos: HashMap::new(),
             vecinos_pendientes_log: HashSet::new(),
             esperando_oks: HashSet::new(),
+            heartbeat_handle: None,
+            ultimo_pong: Instant::now(),
         }
     }
 
@@ -140,5 +151,39 @@ impl NodoCoordinador {
     pub fn agregar_vecino(&mut self, nodo_id: u32, handler: Addr<CommunicationHandler>) {
         info!("NodoCoordinador {}: registrando vecino {}", self.id, nodo_id);
         self.nodos_vecinos.insert(nodo_id, handler);
+    }
+
+    /// Inicia o detiene el heartbeat periódico según el rol actual.
+    pub(crate) fn ajustar_heartbeat(&mut self, ctx: &mut actix::Context<Self>) {
+        // Cancelar heartbeat anterior si existe
+        if let Some(handle) = self.heartbeat_handle.take() {
+            ctx.cancel_future(handle);
+        }
+        // Solo los no-líderes envían heartbeats al líder
+        if self.rol == RolNodo::Lider {
+            info!("Nodo {}: soy líder, sin heartbeats salientes", self.id);
+            return;
+        }
+        let id = self.id;
+        info!("Nodo {}: iniciando heartbeats al líder cada {:?}", id, T_HEARTBEAT);
+        self.ultimo_pong = Instant::now();
+        let handle = ctx.run_interval(T_HEARTBEAT, move |act: &mut NodoCoordinador, ctx: &mut actix::Context<NodoCoordinador>| {
+            // Enviar Ping al líder
+            if let Some(lider_id) = act.id_lider
+                && let Some(handler) = act.nodos_vecinos.get(&lider_id) {
+                    handler.do_send(EnviarMensaje {
+                        tipo: "Ping".to_string(),
+                        contenido: serde_json::json!({"id": id}).to_string(),
+                        destino: String::new(),
+                    });
+            }
+            // Verificar timeout del último Pong
+            if act.ultimo_pong.elapsed() > T_HEARTBEAT_MAX {
+                warn!("Nodo {}: heartbeat timeout — líder no responde, iniciando elección", id);
+                ctx.notify_later(IniciarEleccion, Duration::from_millis(50));
+                act.ajustar_heartbeat(ctx);
+            }
+        });
+        self.heartbeat_handle = Some(handle);
     }
 }

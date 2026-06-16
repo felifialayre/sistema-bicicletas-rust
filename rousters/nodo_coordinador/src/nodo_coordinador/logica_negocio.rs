@@ -6,7 +6,6 @@ use network::{CommunicationHandler, EnviarMensaje};
 use std::time::Duration;
 
 use super::NodoCoordinador;
-use crate::gestor_lider::IniciarHeartbeats;
 use crate::gestor_log::{ImportarEntradas, ObtenerLogCompleto};
 use crate::merge_logs::merge_logs;
 
@@ -99,6 +98,7 @@ impl NodoCoordinador {
         self.addr_lider = Some(self.bind_addr.clone());
         self.en_eleccion = false;
         self.esperando_oks.clear();
+        self.ajustar_heartbeat(ctx); // líder → no envía heartbeats
 
         // designación de réplica (2ndo mayor ID)
         self.id_replica = self.nodos_vecinos.keys().max().copied();
@@ -131,15 +131,12 @@ impl NodoCoordinador {
             });
         }
 
-        if let Some(ref addr) = self.gestor_lider {
-            addr.do_send(IniciarHeartbeats);
-        }
-
         self.recuperar_estado_global(ctx);
     }
 
     pub(crate) fn manejar_coordinador_recibido(
         &mut self,
+        ctx: &mut Context<Self>,
         id_lider: u32,
         addr_tcp: String,
         id_replica: Option<u32>,
@@ -160,6 +157,7 @@ impl NodoCoordinador {
         };
         self.en_eleccion = false;
         self.esperando_oks.clear();
+        self.ajustar_heartbeat(ctx); // ajusta heartbeats según nuevo rol
     }
 
     fn enviar_a_vecino(&self, nodo_id: u32, tipo: &str, contenido: &str) {

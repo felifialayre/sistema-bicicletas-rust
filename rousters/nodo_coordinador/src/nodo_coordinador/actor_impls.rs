@@ -1,9 +1,10 @@
 #![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, Message, MessageResult, ResponseFuture, Running};
 use common::*;
-use log::info;
+use log::{info, warn};
 use network::{conectar, Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRecibido};
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 use super::{IniciarEleccion, NotificarFalloNodo, NodoCoordinador};
 use crate::gestor_log::{ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoOtorgar};
@@ -100,6 +101,17 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
     fn handle(&mut self, msg: MensajeRecibido, ctx: &mut Self::Context) {
         let handler = msg.handler.clone();
         match msg.tipo_mensaje.as_str() {
+            "Ping" => {
+                info!("Nodo {}: recibido Ping desde {}", self.id, msg.contenido);
+                handler.do_send(EnviarMensaje {
+                    tipo: "Pong".to_string(),
+                    contenido: serde_json::json!({"id": self.id}).to_string(),
+                    destino: String::new(),
+                });
+            }
+            "Pong" => {
+                self.ultimo_pong = Instant::now();
+            }
             "QuienEsLider" => {
                 let lider = self.handle_quien_es_lider();
                 let json = match serde_json::to_string(&lider) {
@@ -296,8 +308,8 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                             }).await.is_ok() {
                                 info!("Coordinador: lock liberado por estación {} (op {})",
                                     lib.estacion_id, lib.operacion_id);
-                                if let Some(rh) = handler_replica {
-                                    if let Ok(rep_json) = serde_json::to_string(&ReplicarEntrada {
+                                if let Some(rh) = handler_replica
+                                    && let Ok(rep_json) = serde_json::to_string(&ReplicarEntrada {
                                         entrada: entrada_replica,
                                     }) {
                                         rh.do_send(EnviarMensaje {
@@ -306,7 +318,6 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                                             destino: String::new(),
                                         });
                                     }
-                                }
                                 let json = match serde_json::to_string(&LockLiberado {
                                     operacion_id: lib.operacion_id.clone(),
                                     exito: true,
@@ -441,6 +452,7 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
             "Coordinador" => {
                 if let Ok(coord) = serde_json::from_str::<Coordinador>(&msg.contenido) {
                     self.manejar_coordinador_recibido(
+                        ctx,
                         coord.id_lider,
                         coord.addr_tcp,
                         coord.id_replica,
@@ -464,11 +476,16 @@ impl Handler<ActorConnected> for NodoCoordinador {
     }
 }
 
-/// Maneja un error de conexión TCP (no implementado tdvía).
+/// Maneja un error de conexión TCP — si el líder se desconectó, inicia elección.
 impl Handler<ErrorConexion> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: ErrorConexion, _ctx: &mut Self::Context) {}
+    fn handle(&mut self, _msg: ErrorConexion, ctx: &mut Self::Context) {
+        warn!("Nodo {}: error de conexión, verificando líder", self.id);
+        if self.rol != RolNodo::Lider && !self.en_eleccion {
+            ctx.notify_later(IniciarEleccion, Duration::from_millis(100));
+        }
+    }
 }
 
 
