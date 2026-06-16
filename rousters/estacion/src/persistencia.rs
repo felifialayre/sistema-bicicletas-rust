@@ -82,3 +82,102 @@ impl AlmacenLocal {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static NEXT_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(9000);
+
+    fn id_unico() -> u32 {
+        NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn setup(id: u32) -> AlmacenLocal {
+        let _ = std::fs::remove_file(format!("log_estacion_{id}.jsonl"));
+        AlmacenLocal::new(id).unwrap()
+    }
+
+    fn cleanup(id: u32) {
+        let _ = std::fs::remove_file(format!("log_estacion_{id}.jsonl"));
+    }
+
+    #[test]
+    fn test_new_crea_pendientes_vacios() {
+        let id = id_unico();
+        let almacen = setup(id);
+        assert!(almacen.obtener_pendientes().is_empty());
+        cleanup(id);
+    }
+
+    #[test]
+    fn test_agregar_pendiente_lo_incorpora() {
+        let id = id_unico();
+        let mut almacen = setup(id);
+        almacen.agregar_pendiente("linea1").unwrap();
+        let pendientes = almacen.obtener_pendientes();
+        assert_eq!(pendientes.len(), 1);
+        assert_eq!(pendientes[0], "linea1");
+        cleanup(id);
+    }
+
+    #[test]
+    fn test_agregar_varios_pendientes() {
+        let id = id_unico();
+        let mut almacen = setup(id);
+        almacen.agregar_pendiente("primero").unwrap();
+        almacen.agregar_pendiente("segundo").unwrap();
+        let pendientes = almacen.obtener_pendientes();
+        assert_eq!(pendientes.len(), 2);
+        assert!(pendientes.contains(&"primero".to_string()));
+        assert!(pendientes.contains(&"segundo".to_string()));
+        cleanup(id);
+    }
+
+    #[test]
+    fn test_remover_pendiente_lo_elimina() {
+        let id = id_unico();
+        let mut almacen = setup(id);
+        almacen.agregar_pendiente("linea1").unwrap();
+        almacen.agregar_pendiente("linea2").unwrap();
+        almacen.remover_pendiente("linea1").unwrap();
+        let pendientes = almacen.obtener_pendientes();
+        assert_eq!(pendientes.len(), 1);
+        assert_eq!(pendientes[0], "linea2");
+        cleanup(id);
+    }
+
+    #[test]
+    fn test_new_carga_pendientes_existentes() {
+        let id = id_unico();
+        // Primera sesión: escribir datos
+        {
+            let mut almacen = setup(id);
+            almacen.agregar_pendiente("persistente").unwrap();
+        }
+        // Segunda sesión: cargar desde archivo
+        {
+            let almacen = AlmacenLocal::new(id).unwrap();
+            let pendientes = almacen.obtener_pendientes();
+            assert_eq!(pendientes.len(), 1);
+            assert_eq!(pendientes[0], "persistente");
+        }
+        cleanup(id);
+    }
+
+    #[test]
+    fn test_remover_reescribe_archivo() {
+        let id = id_unico();
+        let mut almacen = setup(id);
+        almacen.agregar_pendiente("a").unwrap();
+        almacen.agregar_pendiente("b").unwrap();
+        almacen.remover_pendiente("a").unwrap();
+
+        // Recargar desde archivo para verificar que se reescribió correctamente
+        let almacen2 = AlmacenLocal::new(id).unwrap();
+        let pendientes = almacen2.obtener_pendientes();
+        assert_eq!(pendientes.len(), 1);
+        assert_eq!(pendientes[0], "b");
+        cleanup(id);
+    }
+}

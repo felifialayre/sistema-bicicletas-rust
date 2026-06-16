@@ -282,3 +282,182 @@ impl Handler<CancelarPago> for ProcesadorPagos {
         MessageResult(self.handle_cancelar(&msg))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_new_crea_vacio() {
+        let pp = ProcesadorPagos::new("addr".into());
+        assert!(pp.transacciones.is_empty());
+        assert_eq!(pp.addr_tcp, "addr");
+    }
+
+    #[test]
+    fn test_preautorizar_transaccion_nueva() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        let msg = PreautorizarPago {
+            transaccion_id: 1,
+            usuario_id: 42,
+            bici_id: 7,
+            estacion_origen_id: 3,
+            monto: 100.0,
+        };
+        let res = pp.handle_preautorizar(&msg);
+        assert!(res.exito);
+        assert_eq!(res.transaccion_id, "1");
+        let tx = pp.transacciones.get("1").unwrap();
+        assert!(matches!(tx.estado, EstadoTransaccion::Preautorizada));
+        assert_eq!(tx.usuario_id, 42);
+        assert_eq!(tx.bici_id, 7);
+        assert_eq!(tx.estacion_origen_id, 3);
+        assert_eq!(tx.monto_preautorizado, 100.0);
+    }
+
+    #[test]
+    fn test_preautorizar_transaccion_duplicada() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        let msg = PreautorizarPago {
+            transaccion_id: 1,
+            usuario_id: 1,
+            bici_id: 1,
+            estacion_origen_id: 1,
+            monto: 50.0,
+        };
+        let r1 = pp.handle_preautorizar(&msg);
+        assert!(r1.exito);
+        let r2 = pp.handle_preautorizar(&msg);
+        assert!(r2.exito);
+        assert_eq!(pp.transacciones.len(), 1);
+    }
+
+    #[test]
+    fn test_cobrar_transaccion_preautorizada() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        pp.handle_preautorizar(&PreautorizarPago {
+            transaccion_id: 1,
+            usuario_id: 1,
+            bici_id: 1,
+            estacion_origen_id: 1,
+            monto: 100.0,
+        });
+        let res = pp.handle_cobrar(&CobrarPago {
+            transaccion_id: 1,
+            monto_final: 80.0,
+            estacion_destino_id: 2,
+            timestamp_devolucion: 2000,
+        });
+        assert!(res.exito);
+        assert_eq!(res.mensaje, "Cobro exitoso");
+        let tx = pp.transacciones.get("1").unwrap();
+        assert!(matches!(tx.estado, EstadoTransaccion::Cobrada));
+        assert_eq!(tx.monto_cobrado, Some(80.0));
+    }
+
+    #[test]
+    fn test_cobrar_transaccion_ya_cobrada() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        pp.handle_preautorizar(&PreautorizarPago {
+            transaccion_id: 1,
+            usuario_id: 1,
+            bici_id: 1,
+            estacion_origen_id: 1,
+            monto: 100.0,
+        });
+        let cobro = CobrarPago {
+            transaccion_id: 1,
+            monto_final: 80.0,
+            estacion_destino_id: 2,
+            timestamp_devolucion: 2000,
+        };
+        pp.handle_cobrar(&cobro);
+        let res = pp.handle_cobrar(&cobro);
+        assert!(res.exito);
+        assert_eq!(res.mensaje, "Transacción ya cobrada");
+    }
+
+    #[test]
+    fn test_cobrar_transaccion_cancelada_falla() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        pp.handle_preautorizar(&PreautorizarPago {
+            transaccion_id: 1,
+            usuario_id: 1,
+            bici_id: 1,
+            estacion_origen_id: 1,
+            monto: 100.0,
+        });
+        pp.handle_cancelar(&CancelarPago { transaccion_id: 1 });
+        let res = pp.handle_cobrar(&CobrarPago {
+            transaccion_id: 1,
+            monto_final: 80.0,
+            estacion_destino_id: 2,
+            timestamp_devolucion: 2000,
+        });
+        assert!(!res.exito);
+        assert_eq!(res.mensaje, "Transacción cancelada");
+    }
+
+    #[test]
+    fn test_cobrar_transaccion_inexistente_autocrea() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        let res = pp.handle_cobrar(&CobrarPago {
+            transaccion_id: 99,
+            monto_final: 50.0,
+            estacion_destino_id: 5,
+            timestamp_devolucion: 3000,
+        });
+        assert!(res.exito);
+        assert_eq!(res.mensaje, "Cobro exitoso (auto-creada)");
+        let tx = pp.transacciones.get("99").unwrap();
+        assert!(matches!(tx.estado, EstadoTransaccion::Cobrada));
+    }
+
+    #[test]
+    fn test_cancelar_transaccion_existente() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        pp.handle_preautorizar(&PreautorizarPago {
+            transaccion_id: 1,
+            usuario_id: 1,
+            bici_id: 1,
+            estacion_origen_id: 1,
+            monto: 100.0,
+        });
+        let res = pp.handle_cancelar(&CancelarPago { transaccion_id: 1 });
+        assert!(res.exito);
+        assert_eq!(res.mensaje, "Cancelación exitosa");
+        let tx = pp.transacciones.get("1").unwrap();
+        assert!(matches!(tx.estado, EstadoTransaccion::Cancelada));
+    }
+
+    #[test]
+    fn test_cancelar_transaccion_inexistente_falla() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        let res = pp.handle_cancelar(&CancelarPago { transaccion_id: 999 });
+        assert!(!res.exito);
+        assert_eq!(res.mensaje, "Transacción no encontrada");
+    }
+
+    #[test]
+    fn test_preautorizar_luego_cancelar() {
+        let mut pp = ProcesadorPagos::new("addr".into());
+        pp.handle_preautorizar(&PreautorizarPago {
+            transaccion_id: 10,
+            usuario_id: 5,
+            bici_id: 3,
+            estacion_origen_id: 2,
+            monto: 75.0,
+        });
+        let res = pp.handle_cancelar(&CancelarPago { transaccion_id: 10 });
+        assert!(res.exito);
+        let tx = pp.transacciones.get("10").unwrap();
+        assert!(matches!(tx.estado, EstadoTransaccion::Cancelada));
+        let res2 = pp.handle_cobrar(&CobrarPago {
+            transaccion_id: 10,
+            monto_final: 75.0,
+            estacion_destino_id: 2,
+            timestamp_devolucion: 4000,
+        });
+        assert!(!res2.exito);
+    }
+}

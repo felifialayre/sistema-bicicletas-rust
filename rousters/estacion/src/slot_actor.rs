@@ -70,3 +70,87 @@ impl Handler<AsegurarSlot> for SlotActor {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use actix::{Actor, Handler, Message, MessageResult};
+    use common::types::Coordenadas;
+
+    use super::*;
+    use crate::estacion::EstacionActor;
+
+    fn estacion_addr() -> Addr<EstacionActor> {
+        EstacionActor::new(
+            999,
+            1,
+            "127.0.0.1:0".into(),
+            Coordenadas {
+                latitud: 0.0,
+                longitud: 0.0,
+            },
+            vec![],
+            "127.0.0.1:1".into(),
+        )
+        .start()
+    }
+
+    #[derive(Message)]
+    #[rtype(result = "EstadoSlot")]
+    struct GetEstado;
+
+    impl Handler<GetEstado> for SlotActor {
+        type Result = MessageResult<GetEstado>;
+
+        fn handle(&mut self, _msg: GetEstado, _ctx: &mut Self::Context) -> MessageResult<GetEstado> {
+            MessageResult(self.estado.clone())
+        }
+    }
+
+    #[actix_rt::test]
+    async fn test_slot_nuevo_esta_libre() {
+        let estacion = estacion_addr();
+        let addr = SlotActor::new(1, estacion).start();
+        let estado = addr.send(GetEstado).await.unwrap();
+        assert!(matches!(estado, EstadoSlot::Libre));
+    }
+
+    #[actix_rt::test]
+    async fn test_bicicleta_detectada_ocupa_slot() {
+        let estacion = estacion_addr();
+        let addr = SlotActor::new(1, estacion).start();
+
+        addr.send(BicicletaDetectada { bici_id: 42 })
+            .await
+            .unwrap();
+
+        let estado = addr.send(GetEstado).await.unwrap();
+        assert!(matches!(estado, EstadoSlot::Ocupado(42)));
+    }
+
+    #[actix_rt::test]
+    async fn test_liberar_slot_libera() {
+        let estacion = estacion_addr();
+        let addr = SlotActor::new(1, estacion).start();
+
+        addr.send(BicicletaDetectada { bici_id: 42 })
+            .await
+            .unwrap();
+        addr.send(LiberarSlot { bici_id: 42 }).await.unwrap();
+
+        let estado = addr.send(GetEstado).await.unwrap();
+        assert!(matches!(estado, EstadoSlot::Libre));
+    }
+
+    #[actix_rt::test]
+    async fn test_asegurar_slot_ocupa() {
+        let estacion = estacion_addr();
+        let addr = SlotActor::new(1, estacion).start();
+
+        addr.send(AsegurarSlot { bici_id: 99 })
+            .await
+            .unwrap();
+
+        let estado = addr.send(GetEstado).await.unwrap();
+        assert!(matches!(estado, EstadoSlot::Ocupado(99)));
+    }
+}

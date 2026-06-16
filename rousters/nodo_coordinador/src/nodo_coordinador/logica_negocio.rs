@@ -360,3 +360,80 @@ impl NodoCoordinador {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_manejar_ok_recibido_elimina_de_espera() {
+        let mut nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        nodo.esperando_oks.insert(2);
+        nodo.esperando_oks.insert(3);
+        nodo.manejar_ok_recibido(2);
+        assert!(!nodo.esperando_oks.contains(&2));
+        assert!(nodo.esperando_oks.contains(&3));
+    }
+
+    #[test]
+    fn test_manejar_ok_recibido_detiene_eleccion() {
+        let mut nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        nodo.en_eleccion = true;
+        nodo.manejar_ok_recibido(2);
+        assert!(!nodo.en_eleccion);
+    }
+
+    #[test]
+    fn test_handle_log_completo_de_vecino_almacena_y_saca_de_pendientes() {
+        let mut nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        // Poner 2 vecinos pendientes para que al recibir uno no se dispare el merge
+        nodo.vecinos_pendientes_log.insert(2);
+        nodo.vecinos_pendientes_log.insert(3);
+
+        let entradas = vec![EntradaLog {
+            operacion_id: "op1".into(),
+            tipo: common::types::TipoEvento::Alquiler,
+            bici_id: 10,
+            usuario_id: 5,
+            estacion_id: 3,
+            timestamp: 1000,
+            monto: None,
+        }];
+
+        nodo.handle_log_completo_de_vecino(2, entradas);
+        assert!(nodo.logs_recibidos_vecinos.contains_key(&2));
+        assert!(!nodo.vecinos_pendientes_log.contains(&2));
+    }
+
+    #[test]
+    fn test_handle_log_completo_de_vecino_duplicado_ignora() {
+        let mut nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        // nodo 2 NO está en vecinos_pendientes_log
+        let entradas = vec![];
+        nodo.handle_log_completo_de_vecino(2, entradas);
+        assert!(!nodo.logs_recibidos_vecinos.contains_key(&2));
+    }
+
+    #[test]
+    fn test_handle_log_completo_trigger_merge_cuando_todos_recibidos() {
+        let mut nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        nodo.vecinos_pendientes_log.insert(2);
+        // gestor_log es None → aplicar_merge_logs retorna sin limpiar logs_recibidos_vecinos
+        nodo.handle_log_completo_de_vecino(2, vec![]);
+        assert!(nodo.vecinos_pendientes_log.is_empty());
+        assert!(nodo.logs_recibidos_vecinos.contains_key(&2));
+    }
+
+    #[test]
+    fn test_aplicar_merge_logs_sin_gestor_log_retorna() {
+        let mut nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        // gestor_log es None; no debe panicear
+        nodo.aplicar_merge_logs();
+    }
+
+    #[test]
+    fn test_enviar_a_vecino_sin_vecinos_no_panicea() {
+        let nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        nodo.enviar_a_vecino(99, "Test", "{}");
+    }
+}

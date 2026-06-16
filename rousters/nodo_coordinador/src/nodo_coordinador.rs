@@ -262,3 +262,65 @@ impl NodoCoordinador {
         self.lock_timeout_handle = Some(handle);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_new_asigna_id_y_bind_addr() {
+        let nodo = NodoCoordinador::new(7, "127.0.0.1:7000".into(), vec![]);
+        assert_eq!(nodo.id, 7);
+        assert_eq!(nodo.bind_addr, "127.0.0.1:7000");
+    }
+
+    #[test]
+    fn test_new_rol_normal() {
+        let nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        assert_eq!(nodo.rol, RolNodo::Normal);
+    }
+
+    #[test]
+    fn test_new_lider_es_self_cuando_no_hay_vecinos() {
+        let nodo = NodoCoordinador::new(1, "addr1".into(), vec![]);
+        assert_eq!(nodo.id_lider, Some(1));
+        assert_eq!(nodo.addr_lider, Some("addr1".into()));
+    }
+
+    #[test]
+    fn test_new_lider_es_vecino_con_mayor_id() {
+        let nodo = NodoCoordinador::new(
+            1,
+            "addr1".into(),
+            vec![(3, "addr3".into()), (2, "addr2".into())],
+        );
+        assert_eq!(nodo.id_lider, Some(3));
+        assert_eq!(nodo.addr_lider, Some("addr3".into()));
+    }
+
+    #[test]
+    fn test_new_lider_es_propio_id_si_soy_el_mayor() {
+        let nodo = NodoCoordinador::new(
+            5,
+            "addr5".into(),
+            vec![(3, "addr3".into())],
+        );
+        assert_eq!(nodo.id_lider, Some(5));
+        assert_eq!(nodo.addr_lider, Some("addr5".into()));
+    }
+
+    #[test]
+    fn test_new_en_eleccion_false() {
+        let nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        assert!(!nodo.en_eleccion);
+    }
+
+    #[test]
+    fn test_new_sub_actores_none() {
+        let nodo = NodoCoordinador::new(1, "addr".into(), vec![]);
+        assert!(nodo.gestor_log.is_none());
+        assert!(nodo.gestor_registro.is_none());
+        assert!(nodo.gestor_consultas_app.is_none());
+        assert!(nodo.gestor_lider.is_none());
+    }
+}

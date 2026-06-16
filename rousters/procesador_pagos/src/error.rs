@@ -16,3 +16,23 @@ impl fmt::Display for ProcesadorPagosError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_system_time_display() {
+        let err = ProcesadorPagosError::SystemTime("reloj roto".into());
+        assert_eq!(
+            err.to_string(),
+            "Error de reloj del sistema: reloj roto"
+        );
+    }
+
+    #[test]
+    fn test_system_time_debug() {
+        let err = ProcesadorPagosError::SystemTime("test".into());
+        assert_eq!(format!("{:?}", err), "SystemTime(\"test\")");
+    }
+}

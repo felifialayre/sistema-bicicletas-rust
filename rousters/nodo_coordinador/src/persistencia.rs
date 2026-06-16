@@ -91,3 +91,90 @@ impl Persistencia {
         entradas
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::types::TipoEvento;
+
+    fn id_test() -> u32 {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(100);
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn entrada_ejemplo(op_id: &str) -> EntradaLog {
+        EntradaLog {
+            operacion_id: op_id.to_string(),
+            tipo: TipoEvento::Alquiler,
+            bici_id: 1,
+            usuario_id: 1,
+            estacion_id: 1,
+            timestamp: 100,
+            monto: None,
+        }
+    }
+
+    #[test]
+    fn test_new_ok() {
+        let id = id_test();
+        let p = Persistencia::new(id).unwrap();
+        assert_eq!(p.nodo_id, id);
+        let _ = std::fs::remove_file(&p.ruta_log);
+    }
+
+    #[test]
+    fn test_esta_procesado_devuelve_false_inicialmente() {
+        let id = id_test();
+        let p = Persistencia::new(id).unwrap();
+        assert!(!p.esta_procesado("cualquiera"));
+        let _ = std::fs::remove_file(&p.ruta_log);
+    }
+
+    #[test]
+    fn test_registrar_entrada_nueva() {
+        let id = id_test();
+        let mut p = Persistencia::new(id).unwrap();
+        let e = entrada_ejemplo("op-nueva");
+        p.registrar_entrada(&e).unwrap();
+        assert!(p.esta_procesado("op-nueva"));
+        let _ = std::fs::remove_file(&p.ruta_log);
+    }
+
+    #[test]
+    fn test_registrar_entrada_duplicada_idempotente() {
+        let id = id_test();
+        let mut p = Persistencia::new(id).unwrap();
+        let e = entrada_ejemplo("dup");
+        p.registrar_entrada(&e).unwrap();
+        p.registrar_entrada(&e).unwrap();
+        let todas = p.leer_todas();
+        assert_eq!(todas.len(), 1);
+        let _ = std::fs::remove_file(&p.ruta_log);
+    }
+
+    #[test]
+    fn test_leer_todas_devuelve_entradas_escritas() {
+        let id = id_test();
+        let mut p = Persistencia::new(id).unwrap();
+        p.registrar_entrada(&entrada_ejemplo("a")).unwrap();
+        p.registrar_entrada(&entrada_ejemplo("b")).unwrap();
+        let todas = p.leer_todas();
+        assert_eq!(todas.len(), 2);
+        assert!(todas.iter().any(|e| e.operacion_id == "a"));
+        assert!(todas.iter().any(|e| e.operacion_id == "b"));
+        let _ = std::fs::remove_file(&p.ruta_log);
+    }
+
+    #[test]
+    fn test_new_carga_procesados_de_archivo_existente() {
+        let id = id_test();
+        let ruta = format!("log_coordinador_{id}.jsonl");
+        let e = entrada_ejemplo("existente");
+        let linea = serde_json::to_string(&e).unwrap();
+        std::fs::write(&ruta, linea).unwrap();
+        let p = Persistencia::new(id).unwrap();
+        assert!(p.esta_procesado("existente"));
+        let _ = std::fs::remove_file(&p.ruta_log);
+    }
+}
