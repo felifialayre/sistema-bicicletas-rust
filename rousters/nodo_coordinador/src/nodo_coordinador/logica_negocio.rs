@@ -11,10 +11,19 @@ use super::NodoCoordinador;
 use crate::gestor_log::{ImportarEntradas, ObtenerLogCompleto};
 use crate::merge_logs::merge_logs;
 
+/// Tiempo máximo de espera para recolectar logs de vecinos durante
+/// la recuperación posterior a una elección.
 const TIMEOUT_RECOLECCION_LOGS: Duration = Duration::from_secs(5);
+/// Tiempo de espera para recibir respuestas `Ok` durante una elección Bully.
 const TIMEOUT_ELECCION: Duration = Duration::from_secs(3);
 
 impl NodoCoordinador {
+    /// Inicia una **elección Bully**.
+    ///
+    /// Envía `Eleccion` a todos los vecinos con ID mayor al propio.
+    /// Si no hay vecinos con ID mayor, se proclama líder inmediatamente.
+    /// Configura un timeout: si no se reciben todos los `Ok` a tiempo,
+    /// el nodo asume que los nodos mayores fallaron y se proclama líder.
     pub(crate) fn iniciar_eleccion(&mut self, ctx: &mut Context<Self>) {
         if self.rol == RolNodo::Lider {
             info!("Nodo {}: ya soy líder, ignorando elección", self.id);
@@ -67,6 +76,11 @@ impl NodoCoordinador {
         });
     }
 
+    /// Maneja un mensaje `Eleccion` recibido de otro nodo.
+    ///
+    /// Si el remitente tiene ID menor → responde `Ok` e inicia su propia
+    /// elección (a menos que ya sea líder). Si el remitente tiene ID mayor,
+    /// no hace nada (él ganará la elección).
     pub(crate) fn manejar_eleccion_recibida(
         &mut self,
         id_nodo_remitente: u32,
@@ -91,6 +105,10 @@ impl NodoCoordinador {
         // Si el remitente tiene ID mayor, no hacemos nada (él ganará)
     }
 
+    /// Procesa un `Ok` recibido como respuesta a una elección Bully.
+    ///
+    /// Elimina al remitente de `esperando_oks` y detiene la elección propia
+    /// (cede ante el nodo mayor que responderá o se proclamará líder).
     pub(crate) fn manejar_ok_recibido(&mut self, id_nodo: u32) {
         info!(
             "Nodo {}: recibo Ok de nodo {} en elección",
@@ -101,6 +119,13 @@ impl NodoCoordinador {
         // Otro nodo mayor responderá o ganará, detenemos la elección propia
     }
 
+    /// Se proclama **líder** del clúster.
+    ///
+    /// - Actualiza `rol`, `id_lider` y `addr_lider`.
+    /// - Designa la réplica (vecino con mayor ID).
+    /// - Ajusta heartbeats (el líder no envía heartbeats).
+    /// - Broadcast `Coordinador` a todos los vecinos.
+    /// - Inicia la recuperación del estado global.
     pub(crate) fn convertirse_en_lider(&mut self, ctx: &mut Context<Self>) {
         info!("Nodo {}: me convierto en líder", self.id);
         self.rol = RolNodo::Lider;
@@ -149,6 +174,11 @@ impl NodoCoordinador {
         self.recuperar_estado_global(ctx);
     }
 
+    /// Procesa un mensaje `Coordinador` (anuncio de nuevo líder).
+    ///
+    /// Actualiza `id_lider`, `addr_lider`, `id_replica`, `addr_replica` y
+    /// el `rol` del nodo. Cancela cualquier elección en curso y ajusta
+    /// los heartbeats según el nuevo rol.
     pub(crate) fn manejar_coordinador_recibido(
         &mut self,
         ctx: &mut Context<Self>,
@@ -176,6 +206,7 @@ impl NodoCoordinador {
         self.ajustar_lock_timeout(ctx); // ajusta verificación de locks según nuevo rol
     }
 
+    /// Envía un mensaje TCP a un vecino específico por su ID.
     fn enviar_a_vecino(&self, nodo_id: u32, tipo: &str, contenido: &str) {
         if let Some(handler) = self.nodos_vecinos.get(&nodo_id) {
             handler.do_send(EnviarMensaje {
@@ -186,6 +217,12 @@ impl NodoCoordinador {
         }
     }
 
+    /// Inicia la **recuperación del estado global** tras convertirse en líder.
+    ///
+    /// - Pide el log completo a cada vecino vía `PedirLogCompleto`.
+    /// - Configura un timeout (`TIMEOUT_RECOLECCION_LOGS`) para forzar el
+    ///   merge si algún vecino no responde.
+    /// - Si no hay vecinos, mergea solo el log propio inmediatamente.
     pub(crate) fn recuperar_estado_global(&mut self, ctx: &mut Context<Self>) {
         let gestor_log = if let Some(addr) = &self.gestor_log {
             addr.clone()
@@ -247,6 +284,10 @@ impl NodoCoordinador {
         );
     }
 
+    /// Almacena el log recibido de un vecino durante la recuperación.
+    ///
+    /// Cuando todos los vecinos han respondido (o el timeout expiró), se
+    /// dispara el merge de logs.
     pub(crate) fn handle_log_completo_de_vecino(
         &mut self,
         nodo_id: u32,
@@ -279,6 +320,9 @@ impl NodoCoordinador {
         }
     }
 
+    /// Aplica el **merge** de los logs recolectados de los vecinos con el
+    /// log propio, usando `merge_logs`, y reemplaza el contenido del
+    /// `GestorLog` con el resultado.
     pub(crate) fn aplicar_merge_logs(&mut self) {
         let gestor_log = if let Some(addr) = &self.gestor_log {
             addr.clone()

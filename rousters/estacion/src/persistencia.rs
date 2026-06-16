@@ -60,10 +60,19 @@ impl AlmacenLocal {
         Ok(())
     }
 
+    /// Devuelve una copia de todas las líneas pendientes almacenadas en memoria.
     pub fn obtener_pendientes(&self) -> Vec<String> {
         self.pendientes.iter().cloned().collect()
     }
 
+    /// Elimina una línea del conjunto de pendientes y reescribe el archivo en disco.
+    ///
+    /// # Arguments
+    /// - `linea`: contenido JSONL a remover.
+    ///
+    /// # Returns
+    /// - `Ok(())` si se pudo reescribir el archivo.
+    /// - `Err(std::io::Error)` si falla la escritura.
     pub fn remover_pendiente(&mut self, linea: &str) -> std::io::Result<()> {
         self.pendientes.remove(linea);
         let mut archivo = fs::File::create(&self.ruta)?;
