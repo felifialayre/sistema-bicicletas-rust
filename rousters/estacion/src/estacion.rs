@@ -70,7 +70,11 @@ impl EstacionActor {
         let mut estado_slots = Vec::with_capacity(cant_slots as usize);
         let base = id * SLOT_ID_MULTIPLICADOR;
         for i in 0..cant_slots {
-            estado_slots.push(EstadoSlot::Ocupado(base + i));
+            if i < 5 {
+                estado_slots.push(EstadoSlot::Ocupado(base + i));
+            } else {
+                estado_slots.push(EstadoSlot::Libre);
+            }
         }
         Self {
             id,
