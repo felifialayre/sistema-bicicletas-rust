@@ -170,6 +170,8 @@ pub struct AdministradorRed {
     almacen_local: Option<AlmacenLocal>,
     /// Contador para generar IDs de transacción únicos.
     next_transaccion_id: u32,
+    /// Mapeo de ID de transacción string (estación) → ID numérico (banco).
+    mapa_tx_id: HashMap<String, u32>,
 }
 
 impl AdministradorRed {
@@ -208,6 +210,7 @@ impl AdministradorRed {
             coordinadores,
             almacen_local,
             next_transaccion_id: 1,
+            mapa_tx_id: HashMap::new(),
         }
     }
 
@@ -539,6 +542,7 @@ impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
             // Modo online: enviar preautorización al banco
             let tx_id = self.next_transaccion_id;
             self.next_transaccion_id += 1;
+            self.mapa_tx_id.insert(msg.transaccion_id.clone(), tx_id);
             let json = serde_json::to_string(&PreautorizarPago {
                 transaccion_id: tx_id,
                 usuario_id: msg.usuario_id,
@@ -576,8 +580,15 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
             msg.bici
         );
         if self.conectado_banco && self.handler_banco.is_some() {
-            let tx_id = self.next_transaccion_id;
-            self.next_transaccion_id += 1;
+            let tx_id = self
+                .mapa_tx_id
+                .get(&msg.transaccion_id)
+                .copied()
+                .unwrap_or_else(|| {
+                    let id = self.next_transaccion_id;
+                    self.next_transaccion_id += 1;
+                    id
+                });
             let json = serde_json::to_string(&CobrarPago {
                 transaccion_id: tx_id,
                 monto_final: msg.monto_final,
@@ -593,8 +604,13 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
                 "AdministradorRed: modo offline, encolando devolución bici {} (cobro pendiente)",
                 msg.bici
             );
+            let tx_id = self
+                .mapa_tx_id
+                .get(&msg.transaccion_id)
+                .copied()
+                .unwrap_or(0);
             self.cola_cobros.push_back(CobroPendiente {
-                transaccion_id: 0,
+                transaccion_id: tx_id,
                 monto_final: msg.monto_final,
                 reintentos: 0,
             });
