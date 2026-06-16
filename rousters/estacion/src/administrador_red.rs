@@ -168,6 +168,8 @@ pub struct AdministradorRed {
     coordinadores: Vec<String>,
     /// Almacén local para Store and Forward (persistencia JSONL).
     almacen_local: Option<AlmacenLocal>,
+    /// Contador para generar IDs de transacción únicos.
+    next_transaccion_id: u32,
 }
 
 impl AdministradorRed {
@@ -205,6 +207,7 @@ impl AdministradorRed {
             pendiente_pago: None,
             coordinadores,
             almacen_local,
+            next_transaccion_id: 1,
         }
     }
 
@@ -534,8 +537,10 @@ impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
         );
         if self.conectado_banco && self.handler_banco.is_some() {
             // Modo online: enviar preautorización al banco
+            let tx_id = self.next_transaccion_id;
+            self.next_transaccion_id += 1;
             let json = serde_json::to_string(&PreautorizarPago {
-                transaccion_id: 0,
+                transaccion_id: tx_id,
                 usuario_id: msg.usuario_id,
                 bici_id: msg.bici_id,
                 estacion_origen_id: self.id_estacion,
@@ -571,8 +576,10 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
             msg.bici
         );
         if self.conectado_banco && self.handler_banco.is_some() {
+            let tx_id = self.next_transaccion_id;
+            self.next_transaccion_id += 1;
             let json = serde_json::to_string(&CobrarPago {
-                transaccion_id: 0,
+                transaccion_id: tx_id,
                 monto_final: msg.monto_final,
                 estacion_destino_id: self.id_estacion,
                 timestamp_devolucion: timestamp_secs(),
@@ -721,11 +728,18 @@ impl AdministradorRed {
     }
 
     /// Procesa la cola de cobros pendientes enviando el primero al banco.
-    fn procesar_cola_cobros(&self) {
+    fn procesar_cola_cobros(&mut self) {
         while let Some(cobro) = self.cola_cobros.front() {
             if let Some(ref handler) = self.handler_banco {
+                let tx_id = if cobro.transaccion_id == 0 {
+                    let id = self.next_transaccion_id;
+                    self.next_transaccion_id += 1;
+                    id
+                } else {
+                    cobro.transaccion_id
+                };
                 let json = serde_json::to_string(&CobrarPago {
-                    transaccion_id: cobro.transaccion_id,
+                    transaccion_id: tx_id,
                     monto_final: cobro.monto_final,
                     estacion_destino_id: self.id_estacion,
                     timestamp_devolucion: timestamp_secs(),
