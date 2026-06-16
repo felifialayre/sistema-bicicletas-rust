@@ -33,6 +33,13 @@ pub struct ConectarCoordinador {
     pub addr_tcp: String,
 }
 
+/// Mensaje interno para (re)descubrir al líder: pregunta `QuienEsLider`
+/// recorriendo la lista de coordinadores conocidos hasta dar con uno vivo.
+/// Si ninguno responde, reintenta tras un breve delay.
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct DescubrirLider;
+
 /// Mensaje interno que inicia el flujo completo de alquiler (preautorización + lock).
 #[derive(Message, Clone)]
 #[rtype(result = "()")]
@@ -301,13 +308,55 @@ impl Handler<ConectarCoordinador> for AdministradorRed {
                     admin_red.do_send(CoordinadorConectado(handler));
                 }
                 Err(e) => {
-                    warn!("AdministradorRed: no se pudo conectar al líder {lider_addr}: {e}, reintentando en 2s...");
+                    warn!(
+                        "AdministradorRed: no se pudo conectar al líder {lider_addr}: {e}; re-descubriendo líder en 2s..."
+                    );
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    admin_red.do_send(ConectarCoordinador {
-                        addr_tcp: lider_addr,
-                    });
+                    admin_red.do_send(DescubrirLider);
                 }
             }
+        });
+    }
+}
+
+/// (Re)descubre al líder recorriendo la lista de coordinadores conocidos.
+/// Se conecta al primero que responda y le envía `QuienEsLider`; la respuesta
+/// `InfoLider` llega al `Handler<MensajeRecibido>` y dispara la conexión al
+/// líder real. Si ningún coordinador responde, reintenta tras 2s.
+impl Handler<DescubrirLider> for AdministradorRed {
+    type Result = ();
+
+    fn handle(&mut self, _msg: DescubrirLider, ctx: &mut Self::Context) {
+        let coordinadores = self.coordinadores.clone();
+        let admin_red = ctx.address();
+        actix::spawn(async move {
+            for coord_addr in &coordinadores {
+                match conectar(
+                    coord_addr,
+                    admin_red.clone().recipient(),
+                    admin_red.clone().recipient(),
+                )
+                .await
+                {
+                    Ok(handler) => {
+                        handler.do_send(EnviarMensaje {
+                            tipo: "QuienEsLider".to_string(),
+                            contenido: "{}".to_string(),
+                            destino: String::new(),
+                        });
+                        info!("AdministradorRed: QuienEsLider enviado a {coord_addr} (descubrimiento)");
+                        return;
+                    }
+                    Err(e) => {
+                        log::warn!("AdministradorRed: coordinador {coord_addr} no responde: {e}");
+                    }
+                }
+            }
+            log::warn!(
+                "AdministradorRed: ningún coordinador respondió; reintentando descubrimiento en 2s..."
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            admin_red.do_send(DescubrirLider);
         });
     }
 }
@@ -347,34 +396,8 @@ impl Handler<ErrorConexion> for AdministradorRed {
                 "AdministradorRed: conexión con coordinador perdida: {}",
                 msg.error
             );
-
-            // Intentar reconectar con el primer coordinador para descubrir el nuevo líder
-            let admin_red = ctx.address();
-            if let Some(coord_addr) = self.coordinadores.first().cloned() {
-                actix::spawn(async move {
-                    match conectar(
-                        &coord_addr,
-                        admin_red.clone().recipient(),
-                        admin_red.recipient(),
-                    )
-                    .await
-                    {
-                        Ok(handler) => {
-                            handler.do_send(EnviarMensaje {
-                                tipo: "QuienEsLider".to_string(),
-                                contenido: "{}".to_string(),
-                                destino: String::new(),
-                            });
-                            log::info!("AdministradorRed: QuienEsLider enviado a {coord_addr}");
-                        }
-                        Err(e) => {
-                            log::error!(
-                                "AdministradorRed: no se pudo reconectar con {coord_addr}: {e}"
-                            );
-                        }
-                    }
-                });
-            }
+            
+            ctx.notify(DescubrirLider);
         } else {
             self.handler_banco = None;
             self.conectado_banco = false;
@@ -390,7 +413,7 @@ impl Handler<ErrorConexion> for AdministradorRed {
 impl Handler<MensajeRecibido> for AdministradorRed {
     type Result = ();
 
-    fn handle(&mut self, msg: MensajeRecibido, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: MensajeRecibido, _ctx: &mut Self::Context) {
         match msg.tipo_mensaje.as_str() {
             "RespuestaPago" => {
                 let resp = match serde_json::from_str::<RespuestaPago>(&msg.contenido) {
@@ -461,9 +484,6 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                         info.id_lider, info.addr_tcp_lider
                     );
                     self.addr_lider = Some(info.addr_tcp_lider.clone());
-                    ctx.notify(ConectarCoordinador {
-                        addr_tcp: info.addr_tcp_lider.clone(),
-                    });
                     self.addr_estacion.do_send(msg);
                 }
             }
