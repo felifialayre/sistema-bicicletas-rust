@@ -14,9 +14,11 @@ use std::env;
 #[actix_rt::main]
 async fn main() {
     env_logger::init();
+    const ARG_BIND_ADDR: usize = 1;
+
     let args: Vec<String> = env::args().collect();
 
-    let bind_addr = &args[1];
+    let bind_addr = &args[ARG_BIND_ADDR];
 
     info!("ProcesadorPagos iniciando en {}", bind_addr);
 

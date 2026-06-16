@@ -48,6 +48,8 @@ pub struct EstacionActor {
     pub(crate) addr_lider_actual: Option<String>,
 }
 
+const SLOT_ID_MULTIPLICADOR: u32 = 100;
+
 impl EstacionActor {
     /// Crea una nueva estación.
     ///
@@ -66,7 +68,7 @@ impl EstacionActor {
         addr_banco: String,
     ) -> Self {
         let mut estado_slots = Vec::with_capacity(cant_slots as usize);
-        let base = id * 100;
+        let base = id * SLOT_ID_MULTIPLICADOR;
         for i in 0..cant_slots {
             estado_slots.push(EstadoSlot::Ocupado(base + i));
         }

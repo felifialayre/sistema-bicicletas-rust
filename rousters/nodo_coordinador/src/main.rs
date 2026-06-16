@@ -27,12 +27,16 @@ use crate::persistencia::Persistencia;
 
 #[actix_rt::main]
 async fn main() {
+    const ARG_NODO_ID: usize = 1;
+    const ARG_BIND_ADDR: usize = 2;
+    const ARG_VECINOS: usize = 3;
+
     env_logger::init();
     let args: Vec<String> = std::env::args().collect();
 
-    let nodo_id: u32 = parse_arg(&args[1], "nodo_id");
-    let bind_addr = &args[2];
-    let vecinos_str = &args[3];
+    let nodo_id: u32 = parse_arg(&args[ARG_NODO_ID], "nodo_id");
+    let bind_addr = &args[ARG_BIND_ADDR];
+    let vecinos_str = &args[ARG_VECINOS];
 
     info!("NodoCoordinador {} iniciando en {}", nodo_id, bind_addr);
 

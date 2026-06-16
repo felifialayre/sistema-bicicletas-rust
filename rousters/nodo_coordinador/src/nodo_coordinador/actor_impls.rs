@@ -4,10 +4,10 @@ use actix::{
 };
 use common::{
     messages::{
-        ConsultarDisponibilidadCercana, Coordinador, Eleccion, LiberarLockLog, LockLiberado,
-        LogCompleto, NotificarEstadoEstacion, OkBully, PedirLockLog, PedirLogCompleto,
-        QuienEsLider, RegistrarEstacion, ReplicarEntrada, RespuestaDisponibilidadCercana,
-        RespuestaLockLog, VecinasExistentes,
+        ActorType, ConsultarDisponibilidadCercana, Coordinador, Eleccion, LiberarLockLog,
+        LockLiberado, LogCompleto, NotificarEstadoEstacion, OkBully, PedirLockLog,
+        PedirLogCompleto, QuienEsLider, RegistrarEstacion, ReplicarEntrada,
+        RespuestaDisponibilidadCercana, RespuestaLockLog, VecinasExistentes,
     },
     types::{EntradaLog, InfoEstacion, InfoNodo, RolNodo},
 };
@@ -15,6 +15,12 @@ use log::{info, warn};
 use network::{Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRecibido, conectar};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
+
+const CONEXION_INTENTOS_MAX: u32 = 10;
+const CONEXION_RETRYS_MS: u64 = 500;
+const DEMORA_INICIO_ELECCION_S: u64 = 2;
+const DEMORA_MERGE_S: u64 = 5;
+const ELECCION_RETRASO_MS: u64 = 100;
 
 use super::{IniciarEleccion, NodoCoordinador, NotificarFalloNodo};
 use crate::gestor_log::{ObtenerLogCompleto, OtorgarLock, ProcesarLiberacion, ResultadoOtorgar};
@@ -66,7 +72,7 @@ impl Actor for NodoCoordinador {
             actix::spawn(async move {
                 info!("Nodo: conectando a vecino {} en {}", vecino_id, vecino_addr);
                 let mut handler = None;
-                for intento in 1..=10 {
+                for intento in 1..=CONEXION_INTENTOS_MAX {
                     match conectar(
                         &vecino_addr,
                         addr_clone.clone().recipient(),
@@ -86,18 +92,29 @@ impl Actor for NodoCoordinador {
                                 vecino_addr,
                                 e
                             );
-                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                CONEXION_RETRYS_MS,
+                            ))
+                            .await;
                         }
                     }
                 }
                 let Some(handler) = handler else {
                     log::warn!(
-                        "Nodo: no se pudo conectar a vecino {} en {} tras 10 intentos",
+                        "Nodo: no se pudo conectar a vecino {} en {} tras {} intentos",
                         vecino_id,
-                        vecino_addr
+                        vecino_addr,
+                        CONEXION_INTENTOS_MAX
                     );
                     return;
                 };
+
+                // auto-registrar al vecino en nuestra tabla aunque él no nos salude
+                addr_clone.do_send(ActorConnected {
+                    handler: handler.clone(),
+                    actor_type: ActorType::NodoCoordinador,
+                    actor_id: vecino_id,
+                });
 
                 // Enviar identificación con nuestra identidad real.
                 let json = match serde_json::to_string(&InfoNodo {
@@ -115,7 +132,10 @@ impl Actor for NodoCoordinador {
                 info!("Nodo: conectado a vecino {} en {}", vecino_id, vecino_addr);
             });
         }
-        ctx.notify_later(IniciarEleccion, std::time::Duration::from_secs(2));
+        ctx.notify_later(
+            IniciarEleccion,
+            std::time::Duration::from_secs(DEMORA_INICIO_ELECCION_S),
+        );
     }
 
     fn stopping(&mut self, _ctx: &mut Self::Context) -> Running {
@@ -537,10 +557,43 @@ impl Handler<ActorConnected> for NodoCoordinador {
 impl Handler<ErrorConexion> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: ErrorConexion, ctx: &mut Self::Context) {
-        warn!("Nodo {}: error de conexión, verificando líder", self.id);
-        if self.rol != RolNodo::Lider && !self.en_eleccion {
-            ctx.notify_later(IniciarEleccion, Duration::from_millis(100));
+    fn handle(&mut self, msg: ErrorConexion, ctx: &mut Self::Context) {
+        let caido = self
+            .nodos_vecinos
+            .iter()
+            .find(|(_, h)| **h == msg.handler)
+            .map(|(id, _)| *id);
+
+        self.nodos_vecinos.retain(|_, h| h != &msg.handler);
+
+        match caido {
+            Some(id) => warn!("Nodo {}: se cayó la conexión con el vecino {}", self.id, id),
+            None => warn!(
+                "Nodo {}: error de conexión con un peer no identificado",
+                self.id
+            ),
+        }
+
+        if self.rol == RolNodo::Lider && caido.is_some() && caido == self.id_replica {
+            self.id_replica = self.nodos_vecinos.keys().max().copied();
+            self.addr_replica = self.id_replica.and_then(|rid| {
+                self.vecinos
+                    .iter()
+                    .find(|(nid, _)| *nid == rid)
+                    .map(|(_, addr)| addr.clone())
+            });
+            match self.id_replica {
+                Some(rid) => info!("Nodo {}: nueva réplica designada -> nodo {}", self.id, rid),
+                None => info!("Nodo {}: sin vecinos vivos, sin réplica", self.id),
+            }
+        }
+
+        if caido.is_some()
+            && caido == self.id_lider
+            && self.rol != RolNodo::Lider
+            && !self.en_eleccion
+        {
+            ctx.notify_later(IniciarEleccion, Duration::from_millis(ELECCION_RETRASO_MS));
         }
     }
 }
@@ -568,7 +621,7 @@ impl Handler<IniciarRecuperacion> for NodoCoordinador {
     fn handle(&mut self, _msg: IniciarRecuperacion, ctx: &mut Self::Context) {
         self.recuperar_estado_global(ctx);
 
-        ctx.notify_later(AplicarMerge, std::time::Duration::from_secs(5));
+        ctx.notify_later(AplicarMerge, std::time::Duration::from_secs(DEMORA_MERGE_S));
     }
 }
 

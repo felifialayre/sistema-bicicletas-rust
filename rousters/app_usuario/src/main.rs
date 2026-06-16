@@ -16,10 +16,13 @@ use std::env;
 #[actix_rt::main]
 async fn main() {
     env_logger::init();
+    const ARG_USUARIO_ID: usize = 1;
+    const ARG_COORDINADORES: usize = 2;
+
     let args: Vec<String> = env::args().collect();
 
-    let usuario_id: u32 = parse_arg(&args[1], "usuario_id");
-    let coordinadores_str = &args[2];
+    let usuario_id: u32 = parse_arg(&args[ARG_USUARIO_ID], "usuario_id");
+    let coordinadores_str = &args[ARG_COORDINADORES];
 
     let mut coordinadores: Vec<String> = Vec::new();
     for addr in coordinadores_str.split(',') {

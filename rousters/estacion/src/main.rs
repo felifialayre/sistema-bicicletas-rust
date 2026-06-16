@@ -28,13 +28,23 @@ async fn leer_linea() -> Option<String> {
 
 #[actix_rt::main]
 async fn main() {
+    const MIN_SLOTS: u32 = 10;
+    const MAX_SLOTS: u32 = 20;
+    const ARG_ESTACION_ID: usize = 1;
+    const ARG_CANT_SLOTS: usize = 2;
+    const ARG_BIND_ADDR: usize = 3;
+    const ARG_LATITUD: usize = 4;
+    const ARG_LONGITUD: usize = 5;
+    const ARG_COORDINADORES: usize = 6;
+    const ARG_BANCO: usize = 7;
+
     env_logger::init();
     let args: Vec<String> = env::args().collect();
 
-    let estacion_id: u32 = parse_arg(&args[1], "estacion_id");
-    let cant_slots: u32 = parse_arg(&args[2], "cant_slots");
+    let estacion_id: u32 = parse_arg(&args[ARG_ESTACION_ID], "estacion_id");
+    let cant_slots: u32 = parse_arg(&args[ARG_CANT_SLOTS], "cant_slots");
 
-    if !(10..=20).contains(&cant_slots) {
+    if !(MIN_SLOTS..=MAX_SLOTS).contains(&cant_slots) {
         eprintln!(
             "Error: cantidad de slots debe estar entre 10 y 20 (recibido: {})",
             cant_slots
@@ -42,11 +52,11 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let bind_addr = &args[3];
-    let latitud: f64 = parse_arg(&args[4], "latitud");
-    let longitud: f64 = parse_arg(&args[5], "longitud");
-    let coordinadores_str = &args[6];
-    let addr_banco = &args[7];
+    let bind_addr = &args[ARG_BIND_ADDR];
+    let latitud: f64 = parse_arg(&args[ARG_LATITUD], "latitud");
+    let longitud: f64 = parse_arg(&args[ARG_LONGITUD], "longitud");
+    let coordinadores_str = &args[ARG_COORDINADORES];
+    let addr_banco = &args[ARG_BANCO];
 
     info!(
         "Estacion {} iniciando en {} con {} slots",
