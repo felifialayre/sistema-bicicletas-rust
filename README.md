@@ -9,6 +9,8 @@
 | Diego Cortez| 111753|
 | Felipe Fialayre|112202|
 
+> Disclaimer: No nos quedó claro si esperaban para esta entrega recibir el README sin actualizar de la primera entrega con sección de cambios o un README coherente con la implementación que presentamos y una sección de cambios. Ante la duda el README representa el estado actual del proyecto incorporando a su vez la sección de cambios al final. De necesitarse la versión sin actualizar, siempre se puede volver a la rama de la primera entrega.
+
 ## Cómo ejecutar
 
 Todos los scripts están en `rousters/scripts/`.
@@ -1026,3 +1028,49 @@ Los datos persistentes se almacenan en archivos JSON Lines (`.jsonl`):
 
 - `log_estacion_{id}.jsonl`: operaciones pendientes de loguear al coordinador (Store and Forward).
 - `log_coordinador_{id}.jsonl`: log global de eventos del sistema persistido por cada nodo del clúster. Contiene los timestamps de inicio y devolución de cada préstamo, desde los cuales el coordinador calcula el monto: `monto = tarifa_por_minuto × (timestamp_devolucion − timestamp_alquiler)`.
+
+---
+
+# Cambios para la segunda entrega
+
+Esta sección resume los cambios de diseño respecto al README de la **primera entrega**. El cuerpo del documento ya refleja el diseño vigente; acá se listan, agrupados por tema, las diferencias frente a la versión original.
+
+## 1. Descubrimiento y disponibilidad de estaciones: de UDP a event-driven vía el coordinador
+
+- Se **eliminó el actor interno `AdministradorVecinos`** y todo el esquema de **UDP broadcast** entre estaciones (`AnuncioEstacion`, heartbeats UDP periódicos, `VecinoCaido`).
+- Las estaciones ya no se descubren ni cachean entre sí. Ahora, ante cada evento relevante (alquiler, devolución, cambio de disponibilidad), la estación envía `NotificarEstadoEstacion` por TCP al coordinador.
+- El coordinador (`GestorRegistro`) mantiene un caché `cache_estado_estaciones` y responde las consultas de la app directamente desde ese caché.
+- En consecuencia: `Estacion` perdió `addr_admin_vecinos` y `vecinos_cercanos`; `InfoEstacion` perdió los campos de caché UDP (`slots_libres`, `slots_ocupados`, `ultimo_anuncio`); el protocolo quedó **solo TCP** (se eliminó la comunicación estación↔estación y el UDP).
+
+## 2. Consulta de disponibilidad de la app: respuesta desde caché
+
+- Antes, ante `ConsultarDisponibilidadCercana`, el líder preguntaba **en tiempo real** a cada estación del radio (`ConsultarEstado` / `RespuestaConsultaEstado`) y agregaba las respuestas con timeouts (`ConsultaPendiente`).
+- Ahora el líder responde **inmediatamente desde el caché** del `GestorRegistro`, sin contactar a las estaciones. Se eliminaron `RespuestaConsultaEstado`, `ConsultaPendiente` y toda la lógica de agregación con deadlines del `GestorConsultasApp`.
+
+## 3. Cálculo del monto y flujo de devolución
+
+- Antes la **estación destino** calculaba el monto proporcional al tiempo y se lo informaba a la **estación origen** vía `ConfirmarDevolucion`, que realizaba el cobro.
+- Ahora la estación toma el lock, registra la devolución con su `timestamp`, y **el coordinador calcula el monto desde el log**. Se eliminó el flujo `ConfirmarDevolucion` (estación↔estación).
+- Persistencia: se quitó `estado_prestamos_{id}.jsonl`; el `log_coordinador_{id}.jsonl` ahora guarda los timestamps necesarios para el cálculo del monto.
+
+## 4. Liderazgo: del sub-actor `GestorLider` a la fachada `NodoCoordinador`
+
+- Se **eliminó el sub-actor `GestorLider`** del diseño. Toda la lógica de liderazgo (algoritmo Bully, heartbeats, designación y sincronización con la réplica, `QuienEsLider`) vive ahora en la **fachada `NodoCoordinador`**.
+- La fachada incorporó el estado de liderazgo: `rol`, `id_lider`, `addr_lider`, `id_replica`, `addr_replica`, `en_eleccion` y `nodos_vecinos` (conexiones TCP activas).
+
+## 5. Mensajería del clúster
+
+- `Ok {}` → **`OkBully { id }`** (el id del remitente viaja en el mensaje para identificar la respuesta).
+- `Coordinador` ahora propaga la réplica designada: `+ id_replica, addr_replica`.
+- **Mensajes nuevos**: `Identificacion` (presentación entre nodos al establecer la conexión), `Ping`/`Pong` (heartbeat TCP entre nodos) y `ReplicarEntrada` (del líder a la réplica, replica cada entrada nueva del log).
+- El `SyncLog` conceptual se reemplazó por `ReplicarEntrada`.
+
+## 6. Tipos y mensajes varios
+
+- `transaccion_id` pasó de `u32` a **`String`** en `PreautorizarPago`, `CobrarPago`, `CancelarPago` y `CobroPendiente` (coherente con el formato `"{usuario_id}-{bici_id}-{timestamp}"`).
+- `RespuestaOperacion` sumó `addr_tcp_estacion: Option<String>` (para que la app se conecte directo a la estación elegida).
+- `GestorLog` sumó `persistencia`; `GestorRegistro` sumó `cache_estado_estaciones`.
+
+## 7. Otros
+
+- Se agregó la sección **"Cómo ejecutar"** con los scripts (en `rousters/scripts/`).
