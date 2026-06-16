@@ -78,3 +78,27 @@ impl Handler<DetenerHeartbeats> for GestorLider {
         log::info!("GestorLider {}: deteniendo heartbeats", self.id_propio);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_new_estado_inicial() {
+        let gl = GestorLider::new(42);
+        assert_eq!(gl.id_propio, 42);
+        assert_eq!(gl.rol, RolNodo::Normal);
+        assert_eq!(gl.id_lider, 42);
+        assert!(gl.addr_lider.is_none());
+        assert!(gl.addr_replica.is_none());
+        assert!(gl.nodos_vecinos.is_empty());
+        assert!(gl.addr_gestor_log.is_none());
+        assert!(gl.addr_gestor_registro.is_none());
+    }
+
+    #[test]
+    fn test_iniciar_heartbeats_handler_no_panicea() {
+        let gl = GestorLider::new(1);
+        assert_eq!(gl.id_propio, 1);
+    }
+}

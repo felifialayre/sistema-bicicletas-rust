@@ -83,3 +83,91 @@ impl EstacionActor {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use common::types::{Coordenadas, InfoPrestamo};
+
+    use super::*;
+
+    fn estacion_base() -> EstacionActor {
+        EstacionActor::new(
+            1,
+            3,
+            "addr".into(),
+            Coordenadas {
+                latitud: 0.0,
+                longitud: 0.0,
+            },
+            vec![],
+            "banco".into(),
+        )
+    }
+
+    #[test]
+    fn test_handle_solicitar_alquiler_delega_a_procesar_alquiler() {
+        let mut e = estacion_base();
+        // Slot 0 ocupado con bici 100
+        e.estado_slots[0] = EstadoSlot::Ocupado(100);
+        e.estado_slots[1] = EstadoSlot::Libre;
+
+        let res = e.handle_solicitar_alquiler(7, 0);
+        assert!(res.exito);
+        assert_eq!(res.bici_id, Some(100));
+
+        // Slot vacío debe fallar
+        let res2 = e.handle_solicitar_alquiler(7, 1);
+        assert!(!res2.exito);
+        assert_eq!(res2.mensaje, "El slot está vacío");
+    }
+
+    #[test]
+    fn test_handle_solicitar_devolucion_delega_a_procesar_devolucion() {
+        let mut e = estacion_base();
+        e.estado_slots[0] = EstadoSlot::Libre;
+
+        let res = e.handle_solicitar_devolucion(7, 42, 0);
+        assert!(res.exito);
+        assert!(matches!(e.estado_slots[0], EstadoSlot::Ocupado(42)));
+    }
+
+    #[test]
+    fn test_handle_confirmar_devolucion_con_prestamo_lo_remueve() {
+        let mut e = estacion_base();
+        e.bicicletas_prestadas.insert(
+            42,
+            InfoPrestamo {
+                usuario_id: 7,
+                timestamp_inicio: 1000,
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-1".into(),
+            },
+        );
+        e.handle_confirmar_devolucion(42, 2, 2000, 5000.0);
+        assert!(!e.bicicletas_prestadas.contains_key(&42));
+    }
+
+    #[test]
+    fn test_handle_confirmar_devolucion_sin_prestamo_no_panicea() {
+        let mut e = estacion_base();
+        // No hay préstamo para bici 42
+        e.handle_confirmar_devolucion(42, 2, 2000, 5000.0);
+        // No debe panicear, solo loguear warning
+        assert!(e.bicicletas_prestadas.is_empty());
+    }
+
+    #[test]
+    fn test_handle_consultar_estado_no_panicea() {
+        let e = estacion_base();
+        e.handle_consultar_estado(1);
+        // Solo loguea, no debe panicear
+    }
+
+    #[test]
+    fn test_handle_resultado_operacion_log_no_panicea() {
+        let e = estacion_base();
+        e.handle_resultado_operacion_log(1, true);
+        e.handle_resultado_operacion_log(2, false);
+    }
+}

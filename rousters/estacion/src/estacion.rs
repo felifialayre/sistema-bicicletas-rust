@@ -86,3 +86,68 @@ impl EstacionActor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use common::types::Coordenadas;
+
+    use super::*;
+
+    fn estacion_base(id: u32, cant_slots: u32) -> EstacionActor {
+        EstacionActor::new(
+            id,
+            cant_slots,
+            "127.0.0.1:0".into(),
+            Coordenadas {
+                latitud: -34.0,
+                longitud: -58.0,
+            },
+            vec![],
+            "127.0.0.1:0".into(),
+        )
+    }
+
+    #[test]
+    fn test_new_asigna_id() {
+        let e = estacion_base(7, 3);
+        assert_eq!(e.id, 7);
+    }
+
+    #[test]
+    fn test_new_crea_cantidad_correcta_de_slots() {
+        let e = estacion_base(1, 5);
+        assert_eq!(e.estado_slots.len(), 5);
+    }
+
+    #[test]
+    fn test_new_todos_los_slots_ocupados() {
+        let e = estacion_base(1, 4);
+        assert!(e.estado_slots.iter().all(|s| matches!(s, EstadoSlot::Ocupado(_))));
+    }
+
+    #[test]
+    fn test_slot_ids_segun_multiplicador() {
+        let e = estacion_base(2, 3);
+        assert!(matches!(&e.estado_slots[0], EstadoSlot::Ocupado(200)));
+        assert!(matches!(&e.estado_slots[1], EstadoSlot::Ocupado(201)));
+        assert!(matches!(&e.estado_slots[2], EstadoSlot::Ocupado(202)));
+    }
+
+    #[test]
+    fn test_new_admin_red_none() {
+        let e = estacion_base(1, 2);
+        assert!(e.addr_admin_red.is_none());
+    }
+
+    #[test]
+    fn test_new_bicicletas_prestadas_vacio() {
+        let e = estacion_base(1, 2);
+        assert!(e.bicicletas_prestadas.is_empty());
+    }
+
+    #[test]
+    fn test_new_slots_inicializados() {
+        let e = estacion_base(1, 2);
+        assert!(e.slots.is_empty());
+    }
+}

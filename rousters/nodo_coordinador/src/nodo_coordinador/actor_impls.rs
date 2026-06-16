@@ -476,19 +476,17 @@ impl Handler<MensajeRecibido> for NodoCoordinador {
                         let gl = gestor_log.clone();
                         let addr = ctx.address();
                         actix::spawn(async move {
-                            match gl.send(ForzarLiberacion { estacion_id: eid }).await {
-                                Ok(ResultadoVerificacionLock::ExpiradoConSiguiente {
+                            if let Ok(ResultadoVerificacionLock::ExpiradoConSiguiente {
+                                estacion_id,
+                                operacion_id,
+                                estado,
+                            }) = gl.send(ForzarLiberacion { estacion_id: eid }).await
+                            {
+                                addr.do_send(LockOtorgadoPorTimeout {
                                     estacion_id,
                                     operacion_id,
                                     estado,
-                                }) => {
-                                    addr.do_send(LockOtorgadoPorTimeout {
-                                        estacion_id,
-                                        operacion_id,
-                                        estado,
-                                    });
-                                }
-                                _ => {}
+                                });
                             }
                         });
                     }

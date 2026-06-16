@@ -746,3 +746,143 @@ impl AdministradorRed {
         self.procesar_cola_pendientes();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use actix::Actor;
+
+    use super::*;
+
+    fn admin_red_struct() -> AdministradorRed {
+        let mock = crate::estacion::EstacionActor::new(
+            1,
+            2,
+            "addr".into(),
+            common::types::Coordenadas {
+                latitud: 0.0,
+                longitud: 0.0,
+            },
+            vec![],
+            "127.0.0.1:1".into(),
+        )
+        .start();
+        AdministradorRed::new(
+            mock,
+            "127.0.0.1:1".into(),
+            1,
+            vec!["127.0.0.1:1".into()],
+        )
+    }
+
+    #[test]
+    fn test_operacion_en_curso_bici_id_alquiler() {
+        let op = OperacionEnCurso::Alquiler(SolicitarAlquilerCompleto {
+            usuario_id: 5,
+            bici_id: 42,
+            slot_id: 0,
+            transaccion_id: "tx-1".into(),
+            monto_preautorizado: 10.0,
+        });
+        assert_eq!(op.bici_id(), 42);
+    }
+
+    #[test]
+    fn test_operacion_en_curso_bici_id_devolucion() {
+        let op = OperacionEnCurso::Devolucion(SolicitarDevolucionCompleto {
+            usuario: 5,
+            bici: 99,
+            slot: 1,
+            transaccion_id: "tx-2".into(),
+            monto_final: 1500.0,
+        });
+        assert_eq!(op.bici_id(), 99);
+    }
+
+    #[test]
+    fn test_operacion_en_curso_a_entrada_alquiler() {
+        let op = OperacionEnCurso::Alquiler(SolicitarAlquilerCompleto {
+            usuario_id: 5,
+            bici_id: 42,
+            slot_id: 0,
+            transaccion_id: "tx-alquiler".into(),
+            monto_preautorizado: 25.0,
+        });
+        let entrada = op.a_entrada(1);
+        assert_eq!(entrada.operacion_id, "alquiler-42-tx-alquiler");
+        assert_eq!(entrada.bici_id, 42);
+        assert_eq!(entrada.usuario_id, 5);
+        assert_eq!(entrada.estacion_id, 1);
+        assert_eq!(entrada.monto, Some(25.0));
+        assert!(matches!(entrada.tipo, TipoEvento::Alquiler));
+    }
+
+    #[test]
+    fn test_operacion_en_curso_a_entrada_devolucion() {
+        let op = OperacionEnCurso::Devolucion(SolicitarDevolucionCompleto {
+            usuario: 7,
+            bici: 99,
+            slot: 2,
+            transaccion_id: "tx-dev".into(),
+            monto_final: 3000.0,
+        });
+        let entrada = op.a_entrada(2);
+        assert_eq!(entrada.operacion_id, "devolucion-99-tx-dev");
+        assert_eq!(entrada.bici_id, 99);
+        assert_eq!(entrada.usuario_id, 7);
+        assert_eq!(entrada.estacion_id, 2);
+        assert_eq!(entrada.monto, Some(3000.0));
+        assert!(matches!(entrada.tipo, TipoEvento::Devolucion));
+    }
+
+    #[actix_rt::test]
+    async fn test_new_estado_inicial_sin_conexion() {
+        let admin = admin_red_struct();
+        assert_eq!(admin.id_estacion, 1);
+        assert!(admin.addr_lider.is_none());
+        assert!(admin.cola_pendientes.is_empty());
+        assert!(admin.cola_cobros.is_empty());
+        assert!(admin.mensajes_pendientes_lider.is_empty());
+        assert!(!admin.conectado_coordinador);
+        assert!(!admin.conectado_banco);
+        assert!(admin.handler_coordinador.is_none());
+        assert!(admin.handler_banco.is_none());
+        assert!(admin.pendiente_pago.is_none());
+    }
+
+    #[actix_rt::test]
+    async fn test_new_coordinadores_almacenados() {
+        let admin = admin_red_struct();
+        assert_eq!(admin.coordinadores, vec!["127.0.0.1:1"]);
+    }
+
+    #[actix_rt::test]
+    async fn test_enviar_al_lider_sin_conexion_encola() {
+        let mock = crate::estacion::EstacionActor::new(
+            1,
+            2,
+            "addr".into(),
+            common::types::Coordenadas {
+                latitud: 0.0,
+                longitud: 0.0,
+            },
+            vec![],
+            "127.0.0.1:1".into(),
+        )
+        .start();
+        let admin = AdministradorRed::new(
+            mock,
+            "127.0.0.1:1".into(),
+            1,
+            vec!["127.0.0.1:1".into()],
+        )
+        .start();
+
+        admin
+            .send(EnviarAlLider {
+                tipo: "TestMsg".into(),
+                contenido: "test".into(),
+            })
+            .await
+            .unwrap();
+    }
+}

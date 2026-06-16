@@ -217,3 +217,250 @@ impl EstacionActor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use common::types::Coordenadas;
+
+    use super::*;
+
+    fn estacion_con_slots(cant_slots: u32, ocupados: &[(usize, u32)]) -> EstacionActor {
+        let mut e = EstacionActor::new(
+            1,
+            cant_slots,
+            "addr".into(),
+            Coordenadas {
+                latitud: 0.0,
+                longitud: 0.0,
+            },
+            vec![],
+            "banco".into(),
+        );
+        for &(idx, bici_id) in ocupados {
+            if idx < e.estado_slots.len() {
+                e.estado_slots[idx] = EstadoSlot::Ocupado(bici_id);
+            }
+        }
+        e
+    }
+
+    // ─── procesar_alquiler ─────────────────────────────────────────────
+
+    #[test]
+    fn test_alquiler_slot_invalido_falla() {
+        let mut e = estacion_con_slots(3, &[(0, 10), (1, 20), (2, 30)]);
+        let res = e.procesar_alquiler(99, 5);
+        assert!(!res.exito);
+        assert_eq!(res.mensaje, "Slot inválido");
+    }
+
+    #[test]
+    fn test_alquiler_slot_libre_falla() {
+        // Slot 1 se deja Libre
+        let mut e = estacion_con_slots(3, &[(0, 10), (2, 30)]);
+        e.estado_slots[1] = EstadoSlot::Libre;
+        let res = e.procesar_alquiler(99, 1);
+        assert!(!res.exito);
+        assert_eq!(res.mensaje, "El slot está vacío");
+    }
+
+    #[test]
+    fn test_alquiler_exitoso_libera_slot() {
+        let mut e = estacion_con_slots(2, &[(0, 10), (1, 20)]);
+        let res = e.procesar_alquiler(5, 0);
+        assert!(res.exito);
+        assert_eq!(res.mensaje, "Alquiler exitoso");
+        assert_eq!(res.bici_id, Some(10));
+        assert!(res.transaccion_id.is_some());
+        // Slot debe quedar Libre
+        assert!(matches!(e.estado_slots[0], EstadoSlot::Libre));
+    }
+
+    #[test]
+    fn test_alquiler_exitoso_registra_prestamo() {
+        let mut e = estacion_con_slots(2, &[(0, 10), (1, 20)]);
+        let res = e.procesar_alquiler(5, 1);
+        assert!(res.exito);
+        let prestamo = e.bicicletas_prestadas.get(&20);
+        assert!(prestamo.is_some());
+        let p = prestamo.unwrap();
+        assert_eq!(p.usuario_id, 5);
+        assert_eq!(p.estacion_origen_id, 1);
+        // transaccion_id debe coincidir
+        assert_eq!(res.transaccion_id, Some(p.transaccion_id.clone()));
+    }
+
+    // ─── procesar_devolucion ───────────────────────────────────────────
+
+    #[test]
+    fn test_devolucion_slot_invalido_falla() {
+        let mut e = estacion_con_slots(2, &[(0, 10), (1, 20)]);
+        let res = e.procesar_devolucion(5, 10, 5);
+        assert!(!res.exito);
+        assert_eq!(res.mensaje, "Slot inválido");
+    }
+
+    #[test]
+    fn test_devolucion_slot_ocupado_falla() {
+        let mut e = estacion_con_slots(2, &[(0, 10), (1, 20)]);
+        let res = e.procesar_devolucion(5, 30, 0);
+        assert!(!res.exito);
+        assert_eq!(res.mensaje, "El slot ya está ocupado");
+    }
+
+    #[test]
+    fn test_devolucion_exitosa_ocupa_slot() {
+        let mut e = estacion_con_slots(2, &[(0, 10), (1, 20)]);
+        e.estado_slots[1] = EstadoSlot::Libre;
+        let res = e.procesar_devolucion(5, 99, 1);
+        assert!(res.exito);
+        assert!(matches!(e.estado_slots[1], EstadoSlot::Ocupado(99)));
+    }
+
+    #[test]
+    fn test_devolucion_sin_prestamo_previo_cobra_fijo() {
+        let mut e = estacion_con_slots(2, &[(0, 10)]);
+        e.estado_slots[1] = EstadoSlot::Libre;
+        let res = e.procesar_devolucion(5, 99, 1);
+        assert!(res.exito);
+        assert_eq!(res.monto, Some(1500.0));
+    }
+
+    #[test]
+    fn test_devolucion_con_prestamo_calcula_monto() {
+        let mut e = estacion_con_slots(2, &[(0, 10)]);
+        // Simular un préstamo que empezó hace 1 hora
+        let inicio = timestamp_secs() - 3600;
+        e.bicicletas_prestadas.insert(
+            99,
+            InfoPrestamo {
+                usuario_id: 5,
+                timestamp_inicio: inicio,
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-1".into(),
+            },
+        );
+        e.estado_slots[1] = EstadoSlot::Libre;
+        let res = e.procesar_devolucion(5, 99, 1);
+        assert!(res.exito);
+        // 1 hora redondeado para arriba = 1 hora → 1 * 1000 = 1000
+        let monto = res.monto.unwrap();
+        assert!(monto >= 1000.0, "monto mínimo 1000, obtenido {monto}");
+    }
+
+    #[test]
+    fn test_devolucion_elimina_prestamo() {
+        let mut e = estacion_con_slots(2, &[(0, 10)]);
+        e.bicicletas_prestadas.insert(
+            99,
+            InfoPrestamo {
+                usuario_id: 5,
+                timestamp_inicio: timestamp_secs(),
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-1".into(),
+            },
+        );
+        e.estado_slots[1] = EstadoSlot::Libre;
+        e.procesar_devolucion(5, 99, 1);
+        assert!(!e.bicicletas_prestadas.contains_key(&99));
+    }
+
+    #[test]
+    fn test_devolucion_recupera_transaccion_id_del_prestamo() {
+        let mut e = estacion_con_slots(2, &[(0, 10)]);
+        e.bicicletas_prestadas.insert(
+            99,
+            InfoPrestamo {
+                usuario_id: 5,
+                timestamp_inicio: timestamp_secs(),
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-prestamo".into(),
+            },
+        );
+        e.estado_slots[1] = EstadoSlot::Libre;
+        let res = e.procesar_devolucion(5, 99, 1);
+        assert_eq!(res.transaccion_id, Some("tx-prestamo".into()));
+    }
+
+    // ─── verificar_robos ───────────────────────────────────────────────
+
+    #[test]
+    fn test_verificar_robos_sin_prestamos() {
+        let mut e = estacion_con_slots(1, &[(0, 10)]);
+        // No debe panicear ni modificar nada
+        e.verificar_robos();
+        assert!(e.bicicletas_prestadas.is_empty());
+    }
+
+    #[test]
+    fn test_verificar_robos_prestamo_reciente_no_detecta() {
+        let mut e = estacion_con_slots(1, &[(0, 10)]);
+        e.bicicletas_prestadas.insert(
+            99,
+            InfoPrestamo {
+                usuario_id: 5,
+                timestamp_inicio: timestamp_secs(), // justo ahora
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-1".into(),
+            },
+        );
+        e.verificar_robos();
+        // El préstamo debe seguir vigente
+        assert!(e.bicicletas_prestadas.contains_key(&99));
+    }
+
+    #[test]
+    fn test_verificar_robos_prestamo_antiguo_remueve() {
+        let mut e = estacion_con_slots(1, &[(0, 10)]);
+        let muy_viejo = timestamp_secs() - 9 * 3600; // hace 9 horas
+        e.bicicletas_prestadas.insert(
+            99,
+            InfoPrestamo {
+                usuario_id: 5,
+                timestamp_inicio: muy_viejo,
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-1".into(),
+            },
+        );
+        e.verificar_robos();
+        // El préstamo debe haberse removido (robo detectado)
+        assert!(
+            !e.bicicletas_prestadas.contains_key(&99),
+            "préstamo con más de 8h debe detectarse como robo y eliminarse"
+        );
+    }
+
+    #[test]
+    fn test_verificar_robos_mixto_detecta_solo_antiguos() {
+        let mut e = estacion_con_slots(1, &[(0, 10)]);
+        let muy_viejo = timestamp_secs() - 9 * 3600;
+        e.bicicletas_prestadas.insert(
+            99,
+            InfoPrestamo {
+                usuario_id: 5,
+                timestamp_inicio: muy_viejo,
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-viejo".into(),
+            },
+        );
+        e.bicicletas_prestadas.insert(
+            100,
+            InfoPrestamo {
+                usuario_id: 6,
+                timestamp_inicio: timestamp_secs(), // reciente
+                estacion_origen_id: 1,
+                monto_preautorizado: 10.0,
+                transaccion_id: "tx-reciente".into(),
+            },
+        );
+        e.verificar_robos();
+        assert!(!e.bicicletas_prestadas.contains_key(&99), "bici 99 debe removerse por robo");
+        assert!(e.bicicletas_prestadas.contains_key(&100), "bici 100 debe mantenerse");
+    }
+}

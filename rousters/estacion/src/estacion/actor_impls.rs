@@ -468,3 +468,130 @@ impl EstacionActor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use actix::{Actor, Addr};
+    use common::{
+        messages::{RespuestaOperacion, SolicitarAlquiler, SolicitarDevolucion},
+        types::Coordenadas,
+    };
+
+    use super::*;
+
+    fn estacion_test(id: u32) -> Addr<EstacionActor> {
+        EstacionActor::new(
+            id,
+            3,
+            "127.0.0.1:0".into(),
+            Coordenadas {
+                latitud: -34.0,
+                longitud: -58.0,
+            },
+            vec!["127.0.0.1:1".into()],
+            "127.0.0.1:1".into(),
+        )
+        .start()
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_solicitar_alquiler_exitoso() {
+        let addr = estacion_test(1);
+        let res: RespuestaOperacion = addr
+            .send(SolicitarAlquiler {
+                usuario_id: 5,
+                slot_id: 0,
+            })
+            .await
+            .unwrap();
+        assert!(res.exito);
+        assert_eq!(res.bici_id, Some(100));
+        assert_eq!(res.mensaje, "Alquiler exitoso");
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_solicitar_alquiler_slot_invalido() {
+        let addr = estacion_test(1);
+        let res: RespuestaOperacion = addr
+            .send(SolicitarAlquiler {
+                usuario_id: 5,
+                slot_id: 99,
+            })
+            .await
+            .unwrap();
+        assert!(!res.exito);
+        assert_eq!(res.mensaje, "Slot inválido");
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_solicitar_devolucion_exitosa() {
+        let addr = estacion_test(1);
+        let _: RespuestaOperacion = addr
+            .send(SolicitarAlquiler {
+                usuario_id: 5,
+                slot_id: 0,
+            })
+            .await
+            .unwrap();
+
+        // Slot 0 está libre tras el alquiler
+        let res: RespuestaOperacion = addr
+            .send(SolicitarDevolucion {
+                usuario_id: 5,
+                bici_id: 100,
+                slot_id: 0,
+            })
+            .await
+            .unwrap();
+        assert!(res.exito);
+        assert_eq!(res.mensaje, "Devolución exitosa");
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_mostrar_estado_no_panicea() {
+        let addr = estacion_test(1);
+        let _: () = addr.send(MostrarEstado).await.unwrap();
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_slot_listo_no_panicea() {
+        let addr = estacion_test(1);
+        let _: () = addr
+            .send(SlotListo {
+                slot_id: 0,
+                bici_id: 42,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_slot_liberado_no_panicea() {
+        let addr = estacion_test(1);
+        let _: () = addr.send(SlotLiberado { slot_id: 0 }).await.unwrap();
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_consultar_estado_no_panicea() {
+        let addr = estacion_test(1);
+        let _: () = addr.send(ConsultarEstado { consulta_id: 1 }).await.unwrap();
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_resultado_operacion_log_no_panicea() {
+        let addr = estacion_test(1);
+        let _: () = addr
+            .send(ResultadoOperacionLog {
+                operacion_id: 1,
+                exito: true,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[actix_rt::test]
+    async fn test_handler_toggle_conexion_no_panicea() {
+        let addr = estacion_test(1);
+        let _: () = addr.send(ToggleConexion { conectado: false }).await.unwrap();
+    }
+}
