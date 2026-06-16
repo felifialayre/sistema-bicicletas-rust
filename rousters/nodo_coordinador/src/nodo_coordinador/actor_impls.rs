@@ -70,6 +70,13 @@ impl Actor for NodoCoordinador {
                     return;
                 };
 
+                // para estar seguro que vos mismo registrás a tus vecinos sin que ellos te saluden
+                addr_clone.do_send(ActorConnected {
+                    handler: handler.clone(),
+                    actor_type: ActorType::NodoCoordinador,
+                    actor_id: vecino_id,
+                });
+
                 // Enviar identificación con nuestra identidad real.
                 let json = match serde_json::to_string(&InfoNodo {
                     id: id_clone,
@@ -475,13 +482,41 @@ impl Handler<ActorConnected> for NodoCoordinador {
     }
 }
 
-/// Maneja un error de conexión TCP — si el líder se desconectó, inicia elección.
+/// Maneja un error de conexión TCP: saca al vecino caído de la tabla y,
+/// si el que cayó era el líder, dispara una elección.
 impl Handler<ErrorConexion> for NodoCoordinador {
     type Result = ();
 
-    fn handle(&mut self, _msg: ErrorConexion, ctx: &mut Self::Context) {
-        warn!("Nodo {}: error de conexión, verificando líder", self.id);
-        if self.rol != RolNodo::Lider && !self.en_eleccion {
+    fn handle(&mut self, msg: ErrorConexion, ctx: &mut Self::Context) {
+        let caido = self
+            .nodos_vecinos
+            .iter()
+            .find(|(_, h)| **h == msg.handler)
+            .map(|(id, _)| *id);
+        
+        self.nodos_vecinos.retain(|_, h| h != &msg.handler);
+
+        match caido {
+            Some(id) => warn!("Nodo {}: se cayó la conexión con el vecino {}", self.id, id),
+            None => warn!("Nodo {}: error de conexión con un peer no identificado", self.id),
+        }
+        
+        if self.rol == RolNodo::Lider && caido.is_some() && caido == self.id_replica {
+            self.id_replica = self.nodos_vecinos.keys().max().copied();
+            self.addr_replica = self.id_replica.and_then(|rid| {
+                self.vecinos
+                    .iter()
+                    .find(|(nid, _)| *nid == rid)
+                    .map(|(_, addr)| addr.clone())
+            });
+            match self.id_replica {
+                Some(rid) => info!("Nodo {}: nueva réplica designada -> nodo {}", self.id, rid),
+                None => info!("Nodo {}: sin vecinos vivos, sin réplica", self.id),
+            }
+        }
+        
+        if caido.is_some() && caido == self.id_lider && self.rol != RolNodo::Lider && !self.en_eleccion
+        {
             ctx.notify_later(IniciarEleccion, Duration::from_millis(100));
         }
     }
