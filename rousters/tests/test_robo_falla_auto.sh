@@ -42,6 +42,9 @@ cleanup() {
     done
     wait 2>/dev/null || true
     restaurar_constantes
+    info "Limpiando binarios compilados con constantes de test..."
+    cargo clean > /dev/null 2>&1
+    cargo build --release > /dev/null 2>&1
     rm -f log_coordinador_1.jsonl log_estacion_*.jsonl
     echo "═══════════════════════════════════════════"
     echo "  RESULTADO: ${ok} pasaron, ${fail} fallaron"
