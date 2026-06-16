@@ -9,7 +9,8 @@ mod business_logic;
 mod message_handlers;
 
 use actix::{Addr, Message};
-use common::{Coordenadas, EstadoSlot, InfoPrestamo};
+use common::types::{Coordenadas, EstadoSlot, InfoPrestamo};
+
 use std::collections::HashMap;
 
 use crate::administrador_red::AdministradorRed;

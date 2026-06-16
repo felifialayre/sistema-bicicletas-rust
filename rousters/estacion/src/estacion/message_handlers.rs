@@ -1,4 +1,4 @@
-use common::RespuestaOperacion;
+use common::{messages::RespuestaOperacion, types::EstadoSlot};
 use log::{info, warn};
 
 use super::EstacionActor;
@@ -55,20 +55,28 @@ impl EstacionActor {
 
     /// Responde una consulta de estado con los slots actuales.
     pub(crate) fn handle_consultar_estado(&self, consulta_id: u32) {
-        let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count();
-        let ocupados = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Ocupado(_))).count();
+        let libres = self
+            .estado_slots
+            .iter()
+            .filter(|s| matches!(s, EstadoSlot::Libre))
+            .count();
+        let ocupados = self
+            .estado_slots
+            .iter()
+            .filter(|s| matches!(s, EstadoSlot::Ocupado(_)))
+            .count();
         info!(
             "Estación {}: consulta {} - {} slots libres, {} ocupados, {} préstamos activos",
-            self.id, consulta_id, libres, ocupados, self.bicicletas_prestadas.len()
+            self.id,
+            consulta_id,
+            libres,
+            ocupados,
+            self.bicicletas_prestadas.len()
         );
     }
 
     /// Procesa el resultado de una operación sobre el log global.
-    pub(crate) fn handle_resultado_operacion_log(
-        &mut self,
-        operacion_id: u32,
-        exito: bool,
-    ) {
+    pub(crate) fn handle_resultado_operacion_log(&mut self, operacion_id: u32, exito: bool) {
         info!(
             "Estación {}: resultado operación log {} éxito={}",
             self.id, operacion_id, exito

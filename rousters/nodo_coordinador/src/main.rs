@@ -10,9 +10,9 @@ mod gestor_consultas_app;
 mod gestor_lider;
 mod gestor_log;
 mod gestor_registro;
+mod merge_logs;
 mod nodo_coordinador;
 mod persistencia;
-mod merge_logs;
 
 use actix::Actor;
 use common::parse_arg;
@@ -56,7 +56,12 @@ async fn main() {
     let gestor_lider = GestorLider::new(nodo_id).start();
 
     let mut nodo = NodoCoordinador::new(nodo_id, bind_addr.to_string(), vecinos);
-    nodo.set_sub_actores(gestor_log, gestor_registro, gestor_consultas_app, gestor_lider);
+    nodo.set_sub_actores(
+        gestor_log,
+        gestor_registro,
+        gestor_consultas_app,
+        gestor_lider,
+    );
     let _addr = nodo.start();
 
     if let Err(e) = tokio::signal::ctrl_c().await {

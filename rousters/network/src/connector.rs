@@ -22,7 +22,11 @@ pub async fn conectar(
     notificar_error: Recipient<ErrorConexion>,
 ) -> std::io::Result<Addr<CommunicationHandler>> {
     let stream = TcpStream::connect(addr).await?;
-    Ok(CommunicationHandler::nuevo(stream, destino, notificar_error))
+    Ok(CommunicationHandler::nuevo(
+        stream,
+        destino,
+        notificar_error,
+    ))
 }
 
 #[cfg(test)]

@@ -1,13 +1,13 @@
-mod estacion;
-mod slot_actor;
 mod administrador_red;
-mod persistencia;
 mod error;
+mod estacion;
+mod persistencia;
+mod slot_actor;
 
-use actix::Actor;
-use crate::estacion::{EstacionActor, MostrarEstado};
 use crate::administrador_red::{MostrarEstadoRed, ToggleConexion};
-use common::{parse_arg, Coordenadas};
+use crate::estacion::{EstacionActor, MostrarEstado};
+use actix::Actor;
+use common::{parse_arg, types::Coordenadas};
 use log::info;
 use std::env;
 
@@ -33,6 +33,15 @@ async fn main() {
 
     let estacion_id: u32 = parse_arg(&args[1], "estacion_id");
     let cant_slots: u32 = parse_arg(&args[2], "cant_slots");
+
+    if !(10..=20).contains(&cant_slots) {
+        eprintln!(
+            "Error: cantidad de slots debe estar entre 10 y 20 (recibido: {})",
+            cant_slots
+        );
+        std::process::exit(1);
+    }
+
     let bind_addr = &args[3];
     let latitud: f64 = parse_arg(&args[4], "latitud");
     let longitud: f64 = parse_arg(&args[5], "longitud");
@@ -91,7 +100,9 @@ async fn main() {
                 }
                 "3" => {
                     addr_menu.do_send(ToggleConexion { conectado: false });
-                    println!("[SIMULACION] Desconexion activada. La estacion no se comunica con nodos.");
+                    println!(
+                        "[SIMULACION] Desconexion activada. La estacion no se comunica con nodos."
+                    );
                 }
                 "4" => {
                     addr_menu.do_send(ToggleConexion { conectado: true });

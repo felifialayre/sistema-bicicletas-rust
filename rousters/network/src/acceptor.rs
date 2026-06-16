@@ -1,7 +1,7 @@
-use actix::{Actor, Context, Recipient};
-use tokio::net::TcpListener;
 use crate::communication_handler::CommunicationHandler;
 use crate::{ErrorConexion, MensajeRecibido};
+use actix::{Actor, Context, Recipient};
+use tokio::net::TcpListener;
 
 /// Actor encargado de escuchar en una dirección TCP y aceptar conexiones entrantes.
 ///
@@ -22,7 +22,11 @@ impl Acceptor {
         dir_invocador: Recipient<MensajeRecibido>,
         notificar_error: Recipient<ErrorConexion>,
     ) -> Self {
-        Self { bind_addr, invocador: dir_invocador, notificar_error }
+        Self {
+            bind_addr,
+            invocador: dir_invocador,
+            notificar_error,
+        }
     }
 }
 
@@ -31,21 +35,25 @@ impl Actor for Acceptor {
 
     fn started(&mut self, _ctx: &mut Self::Context) {
         let local_addr = self.bind_addr.clone();
-        let dir_invocador  = self.invocador.clone();
+        let dir_invocador = self.invocador.clone();
         let notificar_error = self.notificar_error.clone();
 
         actix::spawn(async move {
             match TcpListener::bind(&local_addr).await {
                 Err(e) => {
                     log::error!("[Acceptor] Error binding:  {e}");
-                },
+                }
                 Ok(l) => {
                     loop {
                         // loop de aceptación
                         match l.accept().await {
                             Ok((socket, new_addr)) => {
                                 log::info!("[Acceptor] Accepted new connection from {new_addr}");
-                                CommunicationHandler::nuevo(socket, dir_invocador.clone(), notificar_error.clone());
+                                CommunicationHandler::nuevo(
+                                    socket,
+                                    dir_invocador.clone(),
+                                    notificar_error.clone(),
+                                );
                             }
                             Err(e) => {
                                 log::error!("[Acceptor] Error accepting connection: {e}");
@@ -54,7 +62,6 @@ impl Actor for Acceptor {
                     }
                 }
             }
-
         });
     }
 }

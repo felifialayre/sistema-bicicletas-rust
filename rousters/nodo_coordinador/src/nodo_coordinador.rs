@@ -10,7 +10,7 @@ mod logica_negocio;
 mod message_handlers;
 
 use actix::{Addr, AsyncContext, Message, SpawnHandle};
-use common::RolNodo;
+use common::types::{EntradaLog, RolNodo};
 use log::{info, warn};
 use network::{CommunicationHandler, EnviarMensaje};
 use std::collections::{HashMap, HashSet};
@@ -75,7 +75,7 @@ pub struct NodoCoordinador {
     /// Indica si el nodo está participando en una elección Bully.
     pub(crate) en_eleccion: bool,
 
-    pub(crate) logs_recibidos_vecinos: HashMap<u32, Vec<common::EntradaLog>>,
+    pub(crate) logs_recibidos_vecinos: HashMap<u32, Vec<EntradaLog>>,
     pub(crate) vecinos_pendientes_log: HashSet<u32>,
     /// Vecinos a los que se envió Eleccion y se espera Ok (Bully).
     pub(crate) esperando_oks: HashSet<u32>,
@@ -149,7 +149,10 @@ impl NodoCoordinador {
 
     /// Registra un vecino con conexión TCP activa.
     pub fn agregar_vecino(&mut self, nodo_id: u32, handler: Addr<CommunicationHandler>) {
-        info!("NodoCoordinador {}: registrando vecino {}", self.id, nodo_id);
+        info!(
+            "NodoCoordinador {}: registrando vecino {}",
+            self.id, nodo_id
+        );
         self.nodos_vecinos.insert(nodo_id, handler);
     }
 
@@ -165,25 +168,35 @@ impl NodoCoordinador {
             return;
         }
         let id = self.id;
-        info!("Nodo {}: iniciando heartbeats al líder cada {:?}", id, T_HEARTBEAT);
+        info!(
+            "Nodo {}: iniciando heartbeats al líder cada {:?}",
+            id, T_HEARTBEAT
+        );
         self.ultimo_pong = Instant::now();
-        let handle = ctx.run_interval(T_HEARTBEAT, move |act: &mut NodoCoordinador, ctx: &mut actix::Context<NodoCoordinador>| {
-            // Enviar Ping al líder
-            if let Some(lider_id) = act.id_lider
-                && let Some(handler) = act.nodos_vecinos.get(&lider_id) {
+        let handle = ctx.run_interval(
+            T_HEARTBEAT,
+            move |act: &mut NodoCoordinador, ctx: &mut actix::Context<NodoCoordinador>| {
+                // Enviar Ping al líder
+                if let Some(lider_id) = act.id_lider
+                    && let Some(handler) = act.nodos_vecinos.get(&lider_id)
+                {
                     handler.do_send(EnviarMensaje {
                         tipo: "Ping".to_string(),
                         contenido: serde_json::json!({"id": id}).to_string(),
                         destino: String::new(),
                     });
-            }
-            // Verificar timeout del último Pong
-            if act.ultimo_pong.elapsed() > T_HEARTBEAT_MAX && !act.en_eleccion {
-                warn!("Nodo {}: heartbeat timeout — líder no responde, iniciando elección", id);
-                ctx.notify_later(IniciarEleccion, Duration::from_millis(50));
-                act.ajustar_heartbeat(ctx);
-            }
-        });
+                }
+                // Verificar timeout del último Pong
+                if act.ultimo_pong.elapsed() > T_HEARTBEAT_MAX && !act.en_eleccion {
+                    warn!(
+                        "Nodo {}: heartbeat timeout — líder no responde, iniciando elección",
+                        id
+                    );
+                    ctx.notify_later(IniciarEleccion, Duration::from_millis(50));
+                    act.ajustar_heartbeat(ctx);
+                }
+            },
+        );
         self.heartbeat_handle = Some(handle);
     }
 }

@@ -12,7 +12,6 @@ use std::path::PathBuf;
 /// Mantiene un conjunto en memoria de las líneas ya escritas para evitar
 /// duplicados dentro de una misma sesión.
 pub struct AlmacenLocal {
-    estacion_id: u32,
     ruta: PathBuf,
     pendientes: HashSet<String>,
 }
@@ -40,11 +39,7 @@ impl AlmacenLocal {
             }
         }
 
-        Ok(Self {
-            estacion_id,
-            ruta,
-            pendientes,
-        })
+        Ok(Self { ruta, pendientes })
     }
 
     /// Agrega una línea al archivo de log local.

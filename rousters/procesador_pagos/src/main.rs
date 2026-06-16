@@ -3,11 +3,11 @@
 //! Recibe por argumento la dirección TCP de escucha. Inicializa el actor
 //! `ProcesadorPagos` y espera la señal de terminación.
 
-mod procesador_pagos;
 mod error;
+mod procesador_pagos;
 
-use actix::Actor;
 use crate::procesador_pagos::ProcesadorPagos;
+use actix::Actor;
 use log::info;
 use std::env;
 

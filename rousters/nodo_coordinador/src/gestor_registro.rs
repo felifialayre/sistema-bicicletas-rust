@@ -1,5 +1,8 @@
 use actix::{Actor, Context, Handler, Message, MessageResult};
-use common::{ConsultarDisponibilidadCercana, Coordenadas, EstadoSlotsEstacion, InfoEstacionDisponibilidad, InfoEstacionRegistrada, RespuestaDisponibilidadCercana};
+use common::{
+    messages::{ConsultarDisponibilidadCercana, RespuestaDisponibilidadCercana},
+    types::{Coordenadas, EstadoSlotsEstacion, InfoEstacionDisponibilidad, InfoEstacionRegistrada},
+};
 use log::info;
 use std::collections::HashMap;
 
@@ -71,18 +74,22 @@ impl GestorRegistro {
             let distancia = calcular_distancia(coords_usuario, &estacion.coordenadas);
 
             if distancia <= radio_km {
-                let (slots_libres, slots_ocupados) = match self.cache_estado_estaciones.get(&estacion.estacion_id) {
-                    Some(estado) => (estado.slots_libres, estado.slots_ocupados),
-                    None => (0, 0),
-                };
+                let (slots_libres, slots_ocupados) =
+                    match self.cache_estado_estaciones.get(&estacion.estacion_id) {
+                        Some(estado) => (estado.slots_libres, estado.slots_ocupados),
+                        None => (0, 0),
+                    };
 
-                estaciones_cercanas.push((distancia, InfoEstacionDisponibilidad {
-                    estacion_id: estacion.estacion_id,
-                    coordenadas: estacion.coordenadas.clone(),
-                    addr_tcp: estacion.addr_tcp.clone(),
-                    slots_libres,
-                    slots_ocupados,
-                }));
+                estaciones_cercanas.push((
+                    distancia,
+                    InfoEstacionDisponibilidad {
+                        estacion_id: estacion.estacion_id,
+                        coordenadas: estacion.coordenadas.clone(),
+                        addr_tcp: estacion.addr_tcp.clone(),
+                        slots_libres,
+                        slots_ocupados,
+                    },
+                ));
             }
         }
 
@@ -90,7 +97,10 @@ impl GestorRegistro {
             Some(ord) => ord,
             None => std::cmp::Ordering::Equal,
         });
-        estaciones_cercanas.into_iter().map(|(_, est)| est).collect()
+        estaciones_cercanas
+            .into_iter()
+            .map(|(_, est)| est)
+            .collect()
     }
 }
 
@@ -116,7 +126,10 @@ impl Handler<RegistrarEstacion> for GestorRegistro {
     type Result = ();
 
     fn handle(&mut self, msg: RegistrarEstacion, _ctx: &mut Self::Context) {
-        info!("GestorRegistro: registrando estación {} en {:?}", msg.estacion_id, msg.coordenadas);
+        info!(
+            "GestorRegistro: registrando estación {} en {:?}",
+            msg.estacion_id, msg.coordenadas
+        );
         self.estaciones_registradas.insert(
             msg.estacion_id,
             InfoEstacionRegistrada {
@@ -133,8 +146,10 @@ impl Handler<ActualizarEstado> for GestorRegistro {
     type Result = ();
 
     fn handle(&mut self, msg: ActualizarEstado, _ctx: &mut Self::Context) {
-        info!("GestorRegistro: actualizando caché estación {}: {} libres, {} ocupados",
-            msg.estacion_id, msg.slots_libres, msg.slots_ocupados);
+        info!(
+            "GestorRegistro: actualizando caché estación {}: {} libres, {} ocupados",
+            msg.estacion_id, msg.slots_libres, msg.slots_ocupados
+        );
         self.cache_estado_estaciones.insert(
             msg.estacion_id,
             EstadoSlotsEstacion {
@@ -150,7 +165,11 @@ impl Handler<ActualizarEstado> for GestorRegistro {
 impl Handler<ConsultarDisponibilidadCercana> for GestorRegistro {
     type Result = MessageResult<ConsultarDisponibilidadCercana>;
 
-    fn handle(&mut self, msg: ConsultarDisponibilidadCercana, _ctx: &mut Self::Context) -> Self::Result {
+    fn handle(
+        &mut self,
+        msg: ConsultarDisponibilidadCercana,
+        _ctx: &mut Self::Context,
+    ) -> Self::Result {
         let estaciones = self.buscar_estaciones_cercanas(&msg.coordenadas, msg.radio_km);
         MessageResult(RespuestaDisponibilidadCercana { estaciones })
     }
@@ -160,47 +179,85 @@ impl Handler<ConsultarDisponibilidadCercana> for GestorRegistro {
 mod tests {
     use super::*;
     use actix::Actor;
-    use common::{Coordenadas, ConsultarDisponibilidadCercana};
+    use common::{messages::ConsultarDisponibilidadCercana, types::Coordenadas};
 
     #[actix_rt::test]
     async fn test_registrar_y_filtrar_por_distancia() {
         let registro = GestorRegistro::new(5.0).start();
 
-        registro.send(RegistrarEstacion {
-            estacion_id: 1,
-            coordenadas: Coordenadas { latitud: -34.6176, longitud: -58.3680 },
-            addr_tcp: "127.0.0.1:8001".to_string(),
-        }).await.unwrap();
+        registro
+            .send(RegistrarEstacion {
+                estacion_id: 1,
+                coordenadas: Coordenadas {
+                    latitud: -34.6176,
+                    longitud: -58.3680,
+                },
+                addr_tcp: "127.0.0.1:8001".to_string(),
+            })
+            .await
+            .unwrap();
 
-        registro.send(RegistrarEstacion {
-            estacion_id: 2,
-            coordenadas: Coordenadas { latitud: -34.5885, longitud: -58.3974 },
-            addr_tcp: "127.0.0.1:8002".to_string(),
-        }).await.unwrap();
+        registro
+            .send(RegistrarEstacion {
+                estacion_id: 2,
+                coordenadas: Coordenadas {
+                    latitud: -34.5885,
+                    longitud: -58.3974,
+                },
+                addr_tcp: "127.0.0.1:8002".to_string(),
+            })
+            .await
+            .unwrap();
 
-        registro.send(ActualizarEstado {
-            estacion_id: 1,
-            slots_libres: 10,
-            slots_ocupados: 2,
-            timestamp: 1680000000,
-        }).await.unwrap();
+        registro
+            .send(ActualizarEstado {
+                estacion_id: 1,
+                slots_libres: 10,
+                slots_ocupados: 2,
+                timestamp: 1680000000,
+            })
+            .await
+            .unwrap();
 
-        let res_corta = registro.send(ConsultarDisponibilidadCercana {
-            usuario_id: 100,
-            coordenadas: Coordenadas { latitud: -34.6176, longitud: -58.3680 },
-            radio_km: 1.5,
-        }).await.unwrap();
+        let res_corta = registro
+            .send(ConsultarDisponibilidadCercana {
+                usuario_id: 100,
+                coordenadas: Coordenadas {
+                    latitud: -34.6176,
+                    longitud: -58.3680,
+                },
+                radio_km: 1.5,
+            })
+            .await
+            .unwrap();
 
-        assert_eq!(res_corta.estaciones.len(), 1, "Debería encontrar 1 sola estación cercana");
+        assert_eq!(
+            res_corta.estaciones.len(),
+            1,
+            "Debería encontrar 1 sola estación cercana"
+        );
         assert_eq!(res_corta.estaciones[0].estacion_id, 1);
-        assert_eq!(res_corta.estaciones[0].slots_libres, 10, "Debería traer el caché actualizado");
+        assert_eq!(
+            res_corta.estaciones[0].slots_libres, 10,
+            "Debería traer el caché actualizado"
+        );
 
-        let res_larga = registro.send(ConsultarDisponibilidadCercana {
-            usuario_id: 100,
-            coordenadas: Coordenadas { latitud: -34.6176, longitud: -58.3680 },
-            radio_km: 10.0,
-        }).await.unwrap();
+        let res_larga = registro
+            .send(ConsultarDisponibilidadCercana {
+                usuario_id: 100,
+                coordenadas: Coordenadas {
+                    latitud: -34.6176,
+                    longitud: -58.3680,
+                },
+                radio_km: 10.0,
+            })
+            .await
+            .unwrap();
 
-        assert_eq!(res_larga.estaciones.len(), 2, "Debería encontrar ambas estaciones");
+        assert_eq!(
+            res_larga.estaciones.len(),
+            2,
+            "Debería encontrar ambas estaciones"
+        );
     }
 }

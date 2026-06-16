@@ -1,12 +1,15 @@
 #![allow(clippy::manual_unwrap_or, clippy::manual_unwrap_or_default)]
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message, MessageResult};
 use common::{
-    timestamp_secs, Coordenadas, InfoLider, InfoEstacionDisponibilidad,
-    PrestamoActivo, RespuestaDisponibilidadCercana, RespuestaOperacion,
-    ConsultarDisponibilidadCercana, SolicitarAlquiler, SolicitarDevolucion,
+    messages::{
+        ConsultarDisponibilidadCercana, InfoLider, RespuestaDisponibilidadCercana,
+        RespuestaOperacion, SolicitarAlquiler, SolicitarDevolucion,
+    },
+    timestamp_secs,
+    types::{Coordenadas, InfoEstacionDisponibilidad, PrestamoActivo},
 };
 use log::info;
-use network::{conectar, CommunicationHandler, EnviarMensaje, ErrorConexion, MensajeRecibido};
+use network::{CommunicationHandler, EnviarMensaje, ErrorConexion, MensajeRecibido, conectar};
 use std::io::{self, Write};
 
 struct SetHandlerLider(Addr<CommunicationHandler>);
@@ -83,14 +86,23 @@ impl Actor for AppUsuario {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        info!("AppUsuario {}: iniciando, coordenadas {:?}", self.usuario_id, self.coordenadas);
+        info!(
+            "AppUsuario {}: iniciando, coordenadas {:?}",
+            self.usuario_id, self.coordenadas
+        );
 
         let addr_usuario = ctx.address();
         let coord_addr = self.nodos_coordinador.first().cloned();
         actix::spawn(async move {
             if let Some(addr) = coord_addr {
                 info!("AppUsuario: conectando al coordinador {}", addr);
-                match network::conectar(&addr, addr_usuario.clone().recipient(), addr_usuario.recipient()).await {
+                match network::conectar(
+                    &addr,
+                    addr_usuario.clone().recipient(),
+                    addr_usuario.recipient(),
+                )
+                .await
+                {
                     Ok(handler) => {
                         handler.do_send(EnviarMensaje {
                             tipo: "QuienEsLider".to_string(),
@@ -129,13 +141,19 @@ impl Actor for AppUsuario {
                     "1" => {
                         let coords = match addr.send(GetCoordenadas).await {
                             Ok(c) => c,
-                            Err(_) => Coordenadas { latitud: 0.0, longitud: 0.0 },
+                            Err(_) => Coordenadas {
+                                latitud: 0.0,
+                                longitud: 0.0,
+                            },
                         };
                         let estaciones = match addr.send(GetEstaciones).await {
                             Ok(v) => v,
                             Err(_) => Vec::new(),
                         };
-                        println!("Coordenadas actuales: lat={}, lng={}", coords.latitud, coords.longitud);
+                        println!(
+                            "Coordenadas actuales: lat={}, lng={}",
+                            coords.latitud, coords.longitud
+                        );
                         if estaciones.is_empty() {
                             println!("(sin estaciones en caché, consultando líder...)");
                         }
@@ -143,7 +161,9 @@ impl Actor for AppUsuario {
                     }
                     "2" => {
                         if addr.send(GetPrestamoInfo).await.ok().flatten().is_some() {
-                            println!("Ya tiene un préstamo activo. Debe devolver la bicicleta antes de alquilar otra.");
+                            println!(
+                                "Ya tiene un préstamo activo. Debe devolver la bicicleta antes de alquilar otra."
+                            );
                             continue;
                         }
                         let mut estaciones = match addr.send(GetEstaciones).await {
@@ -152,7 +172,10 @@ impl Actor for AppUsuario {
                         };
                         let coords = match addr.send(GetCoordenadas).await {
                             Ok(c) => c,
-                            Err(_) => Coordenadas { latitud: 0.0, longitud: 0.0 },
+                            Err(_) => Coordenadas {
+                                latitud: 0.0,
+                                longitud: 0.0,
+                            },
                         };
                         if estaciones.is_empty() {
                             println!("No hay estaciones disponibles. Use opción 1 primero.");
@@ -160,17 +183,19 @@ impl Actor for AppUsuario {
                         }
                         estaciones.sort_by(|a, b| {
                             let da = (a.coordenadas.latitud - coords.latitud).powi(2)
-                                   + (a.coordenadas.longitud - coords.longitud).powi(2);
+                                + (a.coordenadas.longitud - coords.longitud).powi(2);
                             let db = (b.coordenadas.latitud - coords.latitud).powi(2)
-                                   + (b.coordenadas.longitud - coords.longitud).powi(2);
+                                + (b.coordenadas.longitud - coords.longitud).powi(2);
                             match da.partial_cmp(&db) {
                                 Some(ord) => ord,
                                 None => std::cmp::Ordering::Equal,
                             }
                         });
                         let est = &estaciones[0];
-                        println!("Estación más cercana: #{} ({} libres, {} ocupados) — {}",
-                            est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp);
+                        println!(
+                            "Estación más cercana: #{} ({} libres, {} ocupados) — {}",
+                            est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp
+                        );
                         let max_slot = est.slots_libres + est.slots_ocupados - 1;
                         print!("Ingrese slot_id (0-{}): ", max_slot);
                         io::stdout().flush().ok();
@@ -189,7 +214,13 @@ impl Actor for AppUsuario {
                             Ok(j) => j,
                             Err(_) => String::new(),
                         };
-                        match conectar(&est.addr_tcp, addr.clone().recipient(), addr.clone().recipient()).await {
+                        match conectar(
+                            &est.addr_tcp,
+                            addr.clone().recipient(),
+                            addr.clone().recipient(),
+                        )
+                        .await
+                        {
                             Ok(handler) => {
                                 handler.do_send(EnviarMensaje {
                                     tipo: "SolicitarAlquiler".to_string(),
@@ -198,7 +229,11 @@ impl Actor for AppUsuario {
                                 });
                                 info!("AppUsuario: SolicitarAlquiler enviado a {}", est.addr_tcp);
                             }
-                            Err(e) => log::error!("AppUsuario: no pudo conectar a estación {}: {}", est.addr_tcp, e),
+                            Err(e) => log::error!(
+                                "AppUsuario: no pudo conectar a estación {}: {}",
+                                est.addr_tcp,
+                                e
+                            ),
                         }
                     }
                     "3" => {
@@ -209,7 +244,10 @@ impl Actor for AppUsuario {
                         };
                         let coords = match addr.send(GetCoordenadas).await {
                             Ok(c) => c,
-                            Err(_) => Coordenadas { latitud: 0.0, longitud: 0.0 },
+                            Err(_) => Coordenadas {
+                                latitud: 0.0,
+                                longitud: 0.0,
+                            },
                         };
                         if estaciones.is_empty() {
                             println!("No hay estaciones disponibles. Use opción 1 primero.");
@@ -217,17 +255,19 @@ impl Actor for AppUsuario {
                         }
                         estaciones.sort_by(|a, b| {
                             let da = (a.coordenadas.latitud - coords.latitud).powi(2)
-                                   + (a.coordenadas.longitud - coords.longitud).powi(2);
+                                + (a.coordenadas.longitud - coords.longitud).powi(2);
                             let db = (b.coordenadas.latitud - coords.latitud).powi(2)
-                                   + (b.coordenadas.longitud - coords.longitud).powi(2);
+                                + (b.coordenadas.longitud - coords.longitud).powi(2);
                             match da.partial_cmp(&db) {
                                 Some(ord) => ord,
                                 None => std::cmp::Ordering::Equal,
                             }
                         });
                         let est = &estaciones[0];
-                        println!("Estación más cercana: #{} ({} libres, {} ocupados) — {}",
-                            est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp);
+                        println!(
+                            "Estación más cercana: #{} ({} libres, {} ocupados) — {}",
+                            est.estacion_id, est.slots_libres, est.slots_ocupados, est.addr_tcp
+                        );
                         let bici_id = if let Some((bici_id, _addr)) = prestamo {
                             println!("Devolviendo bicicleta #{} (préstamo activo)", bici_id);
                             bici_id
@@ -262,7 +302,13 @@ impl Actor for AppUsuario {
                             Ok(j) => j,
                             Err(_) => String::new(),
                         };
-                        match conectar(&est.addr_tcp, addr.clone().recipient(), addr.clone().recipient()).await {
+                        match conectar(
+                            &est.addr_tcp,
+                            addr.clone().recipient(),
+                            addr.clone().recipient(),
+                        )
+                        .await
+                        {
                             Ok(handler) => {
                                 handler.do_send(EnviarMensaje {
                                     tipo: "SolicitarDevolucion".to_string(),
@@ -271,7 +317,11 @@ impl Actor for AppUsuario {
                                 });
                                 info!("AppUsuario: SolicitarDevolucion enviado a {}", est.addr_tcp);
                             }
-                            Err(e) => log::error!("AppUsuario: no pudo conectar a estación {}: {}", est.addr_tcp, e),
+                            Err(e) => log::error!(
+                                "AppUsuario: no pudo conectar a estación {}: {}",
+                                est.addr_tcp,
+                                e
+                            ),
                         }
                     }
                     "4" => {
@@ -294,7 +344,9 @@ impl Actor for AppUsuario {
                             Err(_) => 0.0,
                         };
                         addr.do_send(SetCoordenadas(Coordenadas { latitud, longitud }));
-                        println!("Coordenadas actualizadas. Consulte estaciones (opción 1) para ver cambios.");
+                        println!(
+                            "Coordenadas actualizadas. Consulte estaciones (opción 1) para ver cambios."
+                        );
                     }
                     "5" => {
                         println!("Saliendo...");
@@ -333,6 +385,7 @@ struct ConsultarEstaciones;
 
 // ── Handlers ───────────────────────────────────────────────
 
+/// Inicia una consulta de estaciones cercanas al líder.
 impl Handler<ConsultarEstaciones> for AppUsuario {
     type Result = ();
 
@@ -341,15 +394,20 @@ impl Handler<ConsultarEstaciones> for AppUsuario {
     }
 }
 
+/// Actualiza las coordenadas del usuario.
 impl Handler<SetCoordenadas> for AppUsuario {
     type Result = ();
 
     fn handle(&mut self, msg: SetCoordenadas, _ctx: &mut Self::Context) {
         self.coordenadas = msg.0;
-        info!("AppUsuario {}: coordenadas actualizadas a {:?}", self.usuario_id, self.coordenadas);
+        info!(
+            "AppUsuario {}: coordenadas actualizadas a {:?}",
+            self.usuario_id, self.coordenadas
+        );
     }
 }
 
+/// Devuelve las coordenadas actuales del usuario.
 impl Handler<GetCoordenadas> for AppUsuario {
     type Result = MessageResult<GetCoordenadas>;
 
@@ -358,6 +416,7 @@ impl Handler<GetCoordenadas> for AppUsuario {
     }
 }
 
+/// Devuelve las estaciones disponibles en caché.
 impl Handler<GetEstaciones> for AppUsuario {
     type Result = MessageResult<GetEstaciones>;
 
@@ -366,14 +425,20 @@ impl Handler<GetEstaciones> for AppUsuario {
     }
 }
 
+/// Devuelve la información del préstamo activo, si existe.
 impl Handler<GetPrestamoInfo> for AppUsuario {
     type Result = MessageResult<GetPrestamoInfo>;
 
     fn handle(&mut self, _msg: GetPrestamoInfo, _ctx: &mut Self::Context) -> Self::Result {
-        MessageResult(self.prestamo_activo.as_ref().map(|p| (p.bici_id, p.addr_tcp_origen.clone())))
+        MessageResult(
+            self.prestamo_activo
+                .as_ref()
+                .map(|p| (p.bici_id, p.addr_tcp_origen.clone())),
+        )
     }
 }
 
+/// Despacha un mensaje TCP entrante (info líder, disponibilidad, resultado de operación).
 impl Handler<MensajeRecibido> for AppUsuario {
     type Result = ();
 
@@ -382,23 +447,32 @@ impl Handler<MensajeRecibido> for AppUsuario {
             "InfoLider" => {
                 if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
                     self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
-                    info!("AppUsuario {}: líder es nodo {} en {}",
-                        self.usuario_id, info.id_lider, info.addr_tcp_lider);
+                    info!(
+                        "AppUsuario {}: líder es nodo {} en {}",
+                        self.usuario_id, info.id_lider, info.addr_tcp_lider
+                    );
                     let lider_addr = info.addr_tcp_lider.clone();
                     let addr_user = ctx.address();
                     let addr_user2 = addr_user.clone();
                     let coords = self.coordenadas.clone();
                     actix::spawn(async move {
-                        match network::conectar(&lider_addr, addr_user.clone().recipient(), addr_user.recipient()).await {
+                        match network::conectar(
+                            &lider_addr,
+                            addr_user.clone().recipient(),
+                            addr_user.recipient(),
+                        )
+                        .await
+                        {
                             Ok(h) => {
-                                let json = match serde_json::to_string(&ConsultarDisponibilidadCercana {
-                                    usuario_id: 0,
-                                    coordenadas: coords,
-                                    radio_km: 10.0,
-                                }) {
-                                    Ok(s) => s,
-                                    Err(_) => String::new(),
-                                };
+                                let json =
+                                    match serde_json::to_string(&ConsultarDisponibilidadCercana {
+                                        usuario_id: 0,
+                                        coordenadas: coords,
+                                        radio_km: 10.0,
+                                    }) {
+                                        Ok(s) => s,
+                                        Err(_) => String::new(),
+                                    };
                                 h.do_send(EnviarMensaje {
                                     tipo: "ConsultarDisponibilidadCercana".to_string(),
                                     contenido: json,
@@ -413,16 +487,25 @@ impl Handler<MensajeRecibido> for AppUsuario {
                 }
             }
             "RespuestaDisponibilidadCercana" => {
-                if let Ok(resp) = serde_json::from_str::<RespuestaDisponibilidadCercana>(&msg.contenido) {
+                if let Ok(resp) =
+                    serde_json::from_str::<RespuestaDisponibilidadCercana>(&msg.contenido)
+                {
                     self.estaciones_disponibles = resp.estaciones;
                     println!("\n=== ESTACIONES CERCANAS ===");
                     if self.estaciones_disponibles.is_empty() {
                         println!("No hay estaciones disponibles cerca.");
                     } else {
                         for (i, est) in self.estaciones_disponibles.iter().enumerate() {
-                            println!("{}. Estación #{} - {} libres, {} ocupados - ({}, {}) - {}",
-                                i + 1, est.estacion_id, est.slots_libres, est.slots_ocupados,
-                                est.coordenadas.latitud, est.coordenadas.longitud, est.addr_tcp);
+                            println!(
+                                "{}. Estación #{} - {} libres, {} ocupados - ({}, {}) - {}",
+                                i + 1,
+                                est.estacion_id,
+                                est.slots_libres,
+                                est.slots_ocupados,
+                                est.coordenadas.latitud,
+                                est.coordenadas.longitud,
+                                est.addr_tcp
+                            );
                         }
                     }
                     println!("============================\n");
@@ -456,25 +539,38 @@ impl Handler<MensajeRecibido> for AppUsuario {
                 }
             }
             otro => {
-                log::warn!("AppUsuario {}: mensaje TCP desconocido '{}'", self.usuario_id, otro);
+                log::warn!(
+                    "AppUsuario {}: mensaje TCP desconocido '{}'",
+                    self.usuario_id,
+                    otro
+                );
             }
         }
     }
 }
 
+/// Maneja un error de conexión TCP.
 impl Handler<ErrorConexion> for AppUsuario {
     type Result = ();
 
     fn handle(&mut self, msg: ErrorConexion, _ctx: &mut Self::Context) {
-        log::warn!("AppUsuario {}: error de conexión: {}", self.usuario_id, msg.error);
+        log::warn!(
+            "AppUsuario {}: error de conexión: {}",
+            self.usuario_id,
+            msg.error
+        );
     }
 }
 
+/// Establece el handler de comunicación con el líder.
 impl Handler<SetHandlerLider> for AppUsuario {
     type Result = ();
 
     fn handle(&mut self, msg: SetHandlerLider, _ctx: &mut Self::Context) {
         self.handler_lider = Some(msg.0);
-        info!("AppUsuario {}: handler del líder establecido", self.usuario_id);
+        info!(
+            "AppUsuario {}: handler del líder establecido",
+            self.usuario_id
+        );
     }
 }

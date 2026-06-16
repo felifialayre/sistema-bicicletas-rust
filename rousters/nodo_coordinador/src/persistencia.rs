@@ -1,4 +1,4 @@
-use common::EntradaLog;
+use common::types::EntradaLog;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};

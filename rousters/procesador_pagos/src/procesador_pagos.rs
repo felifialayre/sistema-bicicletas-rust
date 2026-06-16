@@ -1,11 +1,12 @@
 #![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, MessageResult};
 use common::{
-    timestamp_secs, CancelarPago, CobrarPago, EstadoTransaccion, PreautorizarPago, RespuestaPago,
-    Transaccion,
+    messages::{CancelarPago, CobrarPago, PreautorizarPago, RespuestaPago},
+    timestamp_secs,
+    types::{EstadoTransaccion, Transaccion},
 };
 use log::{error, info};
-use network::{Acceptor, EnviarMensaje, MensajeRecibido, ErrorConexion};
+use network::{Acceptor, EnviarMensaje, ErrorConexion, MensajeRecibido};
 use std::collections::HashMap;
 
 use crate::error::ProcesadorPagosError;
@@ -38,7 +39,10 @@ impl ProcesadorPagos {
     }
 
     fn handle_preautorizar(&mut self, msg: PreautorizarPago) -> RespuestaPago {
-        if self.transacciones.contains_key(&msg.transaccion_id.to_string()) {
+        if self
+            .transacciones
+            .contains_key(&msg.transaccion_id.to_string())
+        {
             info!("Banco: transacción {} ya preautorizada", msg.transaccion_id);
             return RespuestaPago {
                 transaccion_id: msg.transaccion_id.to_string(),
@@ -48,9 +52,12 @@ impl ProcesadorPagos {
         }
         let ahora = timestamp_secs();
         if ahora == 0 {
-            error!("{}", ProcesadorPagosError::SystemTime(
-                "No se pudo obtener timestamp para preautorización".into()
-            ));
+            error!(
+                "{}",
+                ProcesadorPagosError::SystemTime(
+                    "No se pudo obtener timestamp para preautorización".into()
+                )
+            );
         }
         self.transacciones.insert(
             msg.transaccion_id.to_string(),
@@ -66,8 +73,10 @@ impl ProcesadorPagos {
                 timestamp_cobro: None,
             },
         );
-        info!("Banco: transacción {} preautorizada (bici {}, usuario {})",
-            msg.transaccion_id, msg.bici_id, msg.usuario_id);
+        info!(
+            "Banco: transacción {} preautorizada (bici {}, usuario {})",
+            msg.transaccion_id, msg.bici_id, msg.usuario_id
+        );
         RespuestaPago {
             transaccion_id: msg.transaccion_id.to_string(),
             exito: true,
@@ -98,14 +107,20 @@ impl ProcesadorPagos {
                 EstadoTransaccion::Preautorizada => {
                     let ahora = timestamp_secs();
                     if ahora == 0 {
-                        error!("{}", ProcesadorPagosError::SystemTime(
-                            "No se pudo obtener timestamp para cobro".into()
-                        ));
+                        error!(
+                            "{}",
+                            ProcesadorPagosError::SystemTime(
+                                "No se pudo obtener timestamp para cobro".into()
+                            )
+                        );
                     }
                     tx.estado = EstadoTransaccion::Cobrada;
                     tx.monto_cobrado = Some(msg.monto_final);
                     tx.timestamp_cobro = Some(ahora);
-                    info!("Banco: transacción {} cobrada (monto {})", tid, msg.monto_final);
+                    info!(
+                        "Banco: transacción {} cobrada (monto {})",
+                        tid, msg.monto_final
+                    );
                     RespuestaPago {
                         transaccion_id: tid,
                         exito: true,
@@ -114,19 +129,25 @@ impl ProcesadorPagos {
                 }
             },
             None => {
-                info!("Banco: transacción {} no encontrada, auto-creando como cobrada (offline)", tid);
+                info!(
+                    "Banco: transacción {} no encontrada, auto-creando como cobrada (offline)",
+                    tid
+                );
                 let ahora = timestamp_secs();
-                self.transacciones.insert(tid.clone(), Transaccion {
-                    transaccion_id: tid.clone(),
-                    usuario_id: 0,
-                    bici_id: 0,
-                    estacion_origen_id: msg.estacion_destino_id,
-                    monto_preautorizado: msg.monto_final,
-                    estado: EstadoTransaccion::Cobrada,
-                    timestamp_preautorizacion: ahora,
-                    monto_cobrado: Some(msg.monto_final),
-                    timestamp_cobro: Some(ahora),
-                });
+                self.transacciones.insert(
+                    tid.clone(),
+                    Transaccion {
+                        transaccion_id: tid.clone(),
+                        usuario_id: 0,
+                        bici_id: 0,
+                        estacion_origen_id: msg.estacion_destino_id,
+                        monto_preautorizado: msg.monto_final,
+                        estado: EstadoTransaccion::Cobrada,
+                        timestamp_preautorizacion: ahora,
+                        monto_cobrado: Some(msg.monto_final),
+                        timestamp_cobro: Some(ahora),
+                    },
+                );
                 RespuestaPago {
                     transaccion_id: tid,
                     exito: true,
@@ -164,10 +185,14 @@ impl Actor for ProcesadorPagos {
         let invocador = ctx.address().recipient();
         let notificar_error = ctx.address().recipient();
         Acceptor::new(bind_addr, invocador, notificar_error).start();
-        info!("ProcesadorPagos: acceptor TCP iniciado en {}", self.addr_tcp);
+        info!(
+            "ProcesadorPagos: acceptor TCP iniciado en {}",
+            self.addr_tcp
+        );
     }
 }
 
+/// Maneja un error de conexión TCP.
 impl Handler<ErrorConexion> for ProcesadorPagos {
     type Result = ();
 
@@ -176,6 +201,7 @@ impl Handler<ErrorConexion> for ProcesadorPagos {
     }
 }
 
+/// Despacha un mensaje TCP entrante al tipo de operación correspondiente.
 impl Handler<MensajeRecibido> for ProcesadorPagos {
     type Result = ();
 
@@ -235,7 +261,11 @@ impl Handler<MensajeRecibido> for ProcesadorPagos {
 impl Handler<PreautorizarPago> for ProcesadorPagos {
     type Result = MessageResult<PreautorizarPago>;
 
-    fn handle(&mut self, msg: PreautorizarPago, _ctx: &mut Self::Context) -> MessageResult<PreautorizarPago> {
+    fn handle(
+        &mut self,
+        msg: PreautorizarPago,
+        _ctx: &mut Self::Context,
+    ) -> MessageResult<PreautorizarPago> {
         MessageResult(self.handle_preautorizar(msg))
     }
 }
@@ -253,7 +283,11 @@ impl Handler<CobrarPago> for ProcesadorPagos {
 impl Handler<CancelarPago> for ProcesadorPagos {
     type Result = MessageResult<CancelarPago>;
 
-    fn handle(&mut self, msg: CancelarPago, _ctx: &mut Self::Context) -> MessageResult<CancelarPago> {
+    fn handle(
+        &mut self,
+        msg: CancelarPago,
+        _ctx: &mut Self::Context,
+    ) -> MessageResult<CancelarPago> {
         MessageResult(self.handle_cancelar(msg))
     }
 }

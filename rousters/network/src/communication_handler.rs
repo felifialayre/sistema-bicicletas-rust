@@ -1,5 +1,5 @@
 use actix::{Actor, ActorContext, Addr, AsyncContext, Context, Handler, Message, Recipient};
-use common::ActorType;
+use common::messages::ActorType;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -88,7 +88,8 @@ impl CommunicationHandler {
                 let mut w = write_half;
                 while let Some(linea) = rx.recv().await {
                     if w.write_all(linea.as_bytes()).await.is_err() {
-                        addr_escritura.do_send(ConexionPerdida("error de escritura en el socket".into()));
+                        addr_escritura
+                            .do_send(ConexionPerdida("error de escritura en el socket".into()));
                         break;
                     }
                 }
@@ -103,7 +104,12 @@ impl CommunicationHandler {
                 self_addr.do_send(ConexionPerdida("el peer cerró la conexión".into()));
             });
 
-            Self { tx, destino, notificar_error, caida_notificada: false }
+            Self {
+                tx,
+                destino,
+                notificar_error,
+                caida_notificada: false,
+            }
         })
     }
 }
@@ -112,6 +118,7 @@ impl Actor for CommunicationHandler {
     type Context = Context<Self>;
 }
 
+/// Parsea una línea TCP entrante y la reenvía como `MensajeRecibido` al destino.
 impl Handler<LineaEntrante> for CommunicationHandler {
     type Result = ();
 
@@ -121,14 +128,15 @@ impl Handler<LineaEntrante> for CommunicationHandler {
             return;
         };
 
-        self.destino.do_send(MensajeRecibido{
-            handler : ctx.address(),
+        self.destino.do_send(MensajeRecibido {
+            handler: ctx.address(),
             tipo_mensaje: tipo.to_string(),
             contenido: contenido.to_string(),
         });
     }
 }
 
+/// Notifica al destino que la conexión TCP se perdió y detiene el actor.
 impl Handler<ConexionPerdida> for CommunicationHandler {
     type Result = ();
 
@@ -147,6 +155,7 @@ impl Handler<ConexionPerdida> for CommunicationHandler {
     }
 }
 
+/// Serializa y envía un mensaje por la conexión TCP.
 impl Handler<EnviarMensaje> for CommunicationHandler {
     type Result = ();
 

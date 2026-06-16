@@ -1,5 +1,5 @@
 use super::NodoCoordinador;
-use common::*;
+use common::messages::InfoLider;
 use log::info;
 
 impl NodoCoordinador {

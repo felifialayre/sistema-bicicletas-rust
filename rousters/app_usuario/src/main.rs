@@ -7,8 +7,8 @@
 mod app_usuario;
 mod error;
 
-use actix::Actor;
 use crate::app_usuario::AppUsuario;
+use actix::Actor;
 use common::parse_arg;
 use log::info;
 use std::env;

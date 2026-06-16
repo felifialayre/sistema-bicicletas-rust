@@ -1,12 +1,16 @@
 #![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, AsyncContext, Context, Handler, MessageResult, Running};
-use log::info;
 use common::{
-    ConfirmarDevolucion, ConsultarEstado, InfoLider, NuevaEstacionVecina,
-    ResultadoOperacionLog, SlotLiberado, SlotListo, SolicitarAlquiler, SolicitarDevolucion,
-    VecinasExistentes, NotificarEstadoEstacion, timestamp_secs,
+    messages::{
+        ConfirmarDevolucion, ConsultarEstado, InfoLider, NotificarEstadoEstacion,
+        NuevaEstacionVecina, RegistrarEstacion, ResultadoOperacionLog, SlotLiberado, SlotListo,
+        SolicitarAlquiler, SolicitarDevolucion, VecinasExistentes,
+    },
+    timestamp_secs,
+    types::EstadoSlot,
 };
-use network::{conectar, Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRecibido};
+use log::info;
+use network::{Acceptor, ActorConnected, EnviarMensaje, ErrorConexion, MensajeRecibido, conectar};
 use std::time::Duration;
 
 use super::{EstacionActor, MostrarEstado};
@@ -32,7 +36,13 @@ impl Actor for EstacionActor {
         info!("Estación {}: {} slots creados", self.id, self.slots.len());
 
         // 2. Crear y arrancar AdministradorRed
-        let admin_red = AdministradorRed::new(ctx.address(), self.addr_procesador_pagos.clone(), self.id, self.coordinadores.clone()).start();
+        let admin_red = AdministradorRed::new(
+            ctx.address(),
+            self.addr_procesador_pagos.clone(),
+            self.id,
+            self.coordinadores.clone(),
+        )
+        .start();
         self.addr_admin_red = Some(admin_red);
         info!("Estación {}: AdministradorRed iniciado", self.id);
 
@@ -41,7 +51,10 @@ impl Actor for EstacionActor {
         let invocador = ctx.address().recipient();
         let notificar_error = ctx.address().recipient();
         Acceptor::new(bind_addr, invocador, notificar_error).start();
-        info!("Estación {}: acceptor TCP iniciado en {}", self.id, self.bind_addr);
+        info!(
+            "Estación {}: acceptor TCP iniciado en {}",
+            self.id, self.bind_addr
+        );
 
         // 4. Conectarse al primer coordinador para descubrir el líder
         let coord_addr = self.coordinadores.first().cloned();
@@ -49,7 +62,13 @@ impl Actor for EstacionActor {
         if let Some(coord_addr) = coord_addr {
             actix::spawn(async move {
                 info!("Estación: conectando al coordinador {}", coord_addr);
-                match conectar(&coord_addr, addr_estacion.clone().recipient(), addr_estacion.recipient()).await {
+                match conectar(
+                    &coord_addr,
+                    addr_estacion.clone().recipient(),
+                    addr_estacion.recipient(),
+                )
+                .await
+                {
                     Ok(handler) => {
                         handler.do_send(EnviarMensaje {
                             tipo: "QuienEsLider".to_string(),
@@ -59,7 +78,11 @@ impl Actor for EstacionActor {
                         info!("Estación: QuienEsLider enviado a {}", coord_addr);
                     }
                     Err(e) => {
-                        log::error!("[Estacion] Error conectando al coordinador {}: {}", coord_addr, e);
+                        log::error!(
+                            "[Estacion] Error conectando al coordinador {}: {}",
+                            coord_addr,
+                            e
+                        );
                     }
                 }
             });
@@ -79,8 +102,7 @@ impl Actor for EstacionActor {
     }
 }
 
-// ── TCP dispatch ─────────────────────────────────────────────
-
+/// Despacha un mensaje TCP entrante al tipo de operación correspondiente.
 impl Handler<MensajeRecibido> for EstacionActor {
     type Result = ();
 
@@ -114,7 +136,10 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         Ok(s) => s,
                         Err(_) => String::new(),
                     };
-                    info!("Estación {}: respondiendo alquiler slot {} → éxito={}", self.id, req.slot_id, res.exito);
+                    info!(
+                        "Estación {}: respondiendo alquiler slot {} → éxito={}",
+                        self.id, req.slot_id, res.exito
+                    );
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaOperacion".to_string(),
                         contenido: json,
@@ -124,7 +149,8 @@ impl Handler<MensajeRecibido> for EstacionActor {
             }
             "SolicitarDevolucion" => {
                 if let Ok(req) = serde_json::from_str::<SolicitarDevolucion>(&msg.contenido) {
-                    let mut res = self.procesar_devolucion(req.usuario_id, req.bici_id, req.slot_id);
+                    let mut res =
+                        self.procesar_devolucion(req.usuario_id, req.bici_id, req.slot_id);
                     res.addr_tcp_estacion = Some(self.bind_addr.clone());
                     if res.exito {
                         if let Some(ref admin) = self.addr_admin_red {
@@ -142,7 +168,10 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         Ok(s) => s,
                         Err(_) => String::new(),
                     };
-                    info!("Estación {}: respondiendo devolución bici {} → éxito={}", self.id, req.bici_id, res.exito);
+                    info!(
+                        "Estación {}: respondiendo devolución bici {} → éxito={}",
+                        self.id, req.bici_id, res.exito
+                    );
                     handler.do_send(EnviarMensaje {
                         tipo: "RespuestaOperacion".to_string(),
                         contenido: json,
@@ -152,13 +181,21 @@ impl Handler<MensajeRecibido> for EstacionActor {
             }
             "ConfirmarDevolucion" => {
                 if let Ok(req) = serde_json::from_str::<ConfirmarDevolucion>(&msg.contenido) {
-                    self.handle_confirmar_devolucion(req.bici_id, req.estacion_destino_id, req.timestamp_devolucion, req.monto_final);
+                    self.handle_confirmar_devolucion(
+                        req.bici_id,
+                        req.estacion_destino_id,
+                        req.timestamp_devolucion,
+                        req.monto_final,
+                    );
                 }
             }
             "InfoLider" => {
                 if let Ok(info) = serde_json::from_str::<InfoLider>(&msg.contenido) {
                     self.addr_lider_actual = Some(info.addr_tcp_lider.clone());
-                    info!("Estación {}: líder actual es nodo {} en {}", self.id, info.id_lider, info.addr_tcp_lider);
+                    info!(
+                        "Estación {}: líder actual es nodo {} en {}",
+                        self.id, info.id_lider, info.addr_tcp_lider
+                    );
                     // Decirle a AdministradorRed que se conecte al líder y
                     // enrutar el registro/estado por él (al líder real).
                     if let Some(ref admin) = self.addr_admin_red {
@@ -167,7 +204,7 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         });
 
                         // Registrar estación con el líder
-                        let json = match serde_json::to_string(&common::RegistrarEstacion {
+                        let json = match serde_json::to_string(&RegistrarEstacion {
                             estacion_id: self.id,
                             coordenadas: self.coordenadas.clone(),
                             addr_tcp: self.bind_addr.clone(),
@@ -181,7 +218,11 @@ impl Handler<MensajeRecibido> for EstacionActor {
                         });
 
                         // Notificar estado inicial
-                        let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count() as u32;
+                        let libres = self
+                            .estado_slots
+                            .iter()
+                            .filter(|s| matches!(s, EstadoSlot::Libre))
+                            .count() as u32;
                         let ocupados = self.estado_slots.len() as u32 - libres;
                         let json2 = match serde_json::to_string(&NotificarEstadoEstacion {
                             estacion_id: self.id,
@@ -201,12 +242,19 @@ impl Handler<MensajeRecibido> for EstacionActor {
             }
             "NuevaEstacionVecina" => {
                 if let Ok(v) = serde_json::from_str::<NuevaEstacionVecina>(&msg.contenido) {
-                    info!("Estación {}: nueva vecina estación {} en {}", self.id, v.estacion_id, v.addr_tcp);
+                    info!(
+                        "Estación {}: nueva vecina estación {} en {}",
+                        self.id, v.estacion_id, v.addr_tcp
+                    );
                 }
             }
             "VecinasExistentes" => {
                 if let Ok(v) = serde_json::from_str::<VecinasExistentes>(&msg.contenido) {
-                    info!("Estación {}: {} vecinas existentes", self.id, v.vecinas.len());
+                    info!(
+                        "Estación {}: {} vecinas existentes",
+                        self.id,
+                        v.vecinas.len()
+                    );
                 }
             }
             "ConsultarEstado" => {
@@ -221,15 +269,19 @@ impl Handler<MensajeRecibido> for EstacionActor {
     }
 }
 
+/// Registra una nueva conexión TCP entrante.
 impl Handler<ActorConnected> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, msg: ActorConnected, _ctx: &mut Self::Context) {
-        info!("Estación {}: conexión establecida con {:?} {}",
-            self.id, msg.actor_type, msg.actor_id);
+        info!(
+            "Estación {}: conexión establecida con {:?} {}",
+            self.id, msg.actor_type, msg.actor_id
+        );
     }
 }
 
+/// Maneja un error de conexión TCP.
 impl Handler<ErrorConexion> for EstacionActor {
     type Result = ();
 
@@ -238,17 +290,19 @@ impl Handler<ErrorConexion> for EstacionActor {
     }
 }
 
-// ── Slots ───────────────────────────────────────────────────
-
+/// Procesa la notificación de que un slot se ha ocupado (bicicleta detectada).
 impl Handler<SlotListo> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, msg: SlotListo, _ctx: &mut Self::Context) {
-        info!("Estación {}: slot {} ocupado por bici {}",
-            self.id, msg.slot_id, msg.bici_id);
+        info!(
+            "Estación {}: slot {} ocupado por bici {}",
+            self.id, msg.slot_id, msg.bici_id
+        );
     }
 }
 
+/// Procesa la notificación de que un slot se ha liberado tras un alquiler.
 impl Handler<SlotLiberado> for EstacionActor {
     type Result = ();
 
@@ -257,8 +311,7 @@ impl Handler<SlotLiberado> for EstacionActor {
     }
 }
 
-// ── Mensajes de dominio ─────────────────────────────────────
-
+/// Procesa una solicitud de alquiler de bicicleta.
 impl Handler<SolicitarAlquiler> for EstacionActor {
     type Result = MessageResult<SolicitarAlquiler>;
 
@@ -271,6 +324,7 @@ impl Handler<SolicitarAlquiler> for EstacionActor {
     }
 }
 
+/// Procesa una solicitud de devolución de bicicleta.
 impl Handler<SolicitarDevolucion> for EstacionActor {
     type Result = MessageResult<SolicitarDevolucion>;
 
@@ -283,6 +337,7 @@ impl Handler<SolicitarDevolucion> for EstacionActor {
     }
 }
 
+/// Confirma una devolución con los datos finales de pago.
 impl Handler<ConfirmarDevolucion> for EstacionActor {
     type Result = ();
 
@@ -296,6 +351,7 @@ impl Handler<ConfirmarDevolucion> for EstacionActor {
     }
 }
 
+/// Responde con el estado actual de la estación (slots, bicis prestadas).
 impl Handler<ConsultarEstado> for EstacionActor {
     type Result = ();
 
@@ -304,24 +360,32 @@ impl Handler<ConsultarEstado> for EstacionActor {
     }
 }
 
+/// Registra una nueva estación vecina notificada por el coordinador.
 impl Handler<NuevaEstacionVecina> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, msg: NuevaEstacionVecina, _ctx: &mut Self::Context) {
-        info!("Estación {}: notificada de vecina estación {} en {}",
-            self.id, msg.estacion_id, msg.addr_tcp);
+        info!(
+            "Estación {}: notificada de vecina estación {} en {}",
+            self.id, msg.estacion_id, msg.addr_tcp
+        );
     }
 }
 
+/// Procesa la lista de vecinas existentes recibida al registrarse en el coordinador.
 impl Handler<VecinasExistentes> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, msg: VecinasExistentes, _ctx: &mut Self::Context) {
-        info!("Estación {}: {} vecinas existentes al registrarse",
-            self.id, msg.vecinas.len());
+        info!(
+            "Estación {}: {} vecinas existentes al registrarse",
+            self.id,
+            msg.vecinas.len()
+        );
     }
 }
 
+/// Procesa el resultado de una operación contra el log distribuido.
 impl Handler<ResultadoOperacionLog> for EstacionActor {
     type Result = ();
 
@@ -330,21 +394,34 @@ impl Handler<ResultadoOperacionLog> for EstacionActor {
     }
 }
 
+/// Muestra el estado actual de la estación por consola.
 impl Handler<MostrarEstado> for EstacionActor {
     type Result = ();
 
     fn handle(&mut self, _msg: MostrarEstado, _ctx: &mut Self::Context) {
-        let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count();
-        let ocupados = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Ocupado(_))).count();
+        let libres = self
+            .estado_slots
+            .iter()
+            .filter(|s| matches!(s, EstadoSlot::Libre))
+            .count();
+        let ocupados = self
+            .estado_slots
+            .iter()
+            .filter(|s| matches!(s, EstadoSlot::Ocupado(_)))
+            .count();
         info!("============================================");
         info!("  ESTACION {} — ESTADO", self.id);
         info!("  Slots: {} libres, {} ocupados", libres, ocupados);
-        info!("  Bicicletas prestadas: {}", self.bicicletas_prestadas.len());
+        info!(
+            "  Bicicletas prestadas: {}",
+            self.bicicletas_prestadas.len()
+        );
         info!("  Bind addr: {}", self.bind_addr);
         info!("============================================");
     }
 }
 
+/// Alterna el estado de conexión (online/offline) de la estación.
 impl Handler<ToggleConexion> for EstacionActor {
     type Result = ();
 
@@ -355,6 +432,7 @@ impl Handler<ToggleConexion> for EstacionActor {
     }
 }
 
+/// Muestra el estado de la red del administrador de red por consola.
 impl Handler<MostrarEstadoRed> for EstacionActor {
     type Result = ();
 
@@ -368,7 +446,11 @@ impl Handler<MostrarEstadoRed> for EstacionActor {
 impl EstacionActor {
     fn notificar_estado_al_coordinador(&self) {
         if let Some(ref admin) = self.addr_admin_red {
-            let libres = self.estado_slots.iter().filter(|s| matches!(s, common::EstadoSlot::Libre)).count() as u32;
+            let libres = self
+                .estado_slots
+                .iter()
+                .filter(|s| matches!(s, EstadoSlot::Libre))
+                .count() as u32;
             let ocupados = self.estado_slots.len() as u32 - libres;
             admin.do_send(crate::administrador_red::EnviarAlLider {
                 tipo: "NotificarEstadoEstacion".to_string(),

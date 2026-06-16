@@ -1,8 +1,15 @@
 #![allow(clippy::manual_unwrap_or_default)]
 use actix::{Actor, Addr, AsyncContext, Context, Handler, Message};
-use common::{CobroPendiente, EntradaLog, EstadoBici, LockLiberado, OperacionPendiente, PedirLockLog, LiberarLockLog, RespuestaLockLog, PreautorizarPago, CobrarPago, RespuestaPago, timestamp_secs, TipoEvento};
+use common::{
+    messages::{
+        CobrarPago, LiberarLockLog, LockLiberado, PedirLockLog, PreautorizarPago, RespuestaLockLog,
+        RespuestaPago, VecinasExistentes,
+    },
+    timestamp_secs,
+    types::{CobroPendiente, EntradaLog, EstadoBici, OperacionPendiente, TipoEvento},
+};
 use log::{info, warn};
-use network::{conectar, EnviarMensaje, MensajeRecibido, CommunicationHandler, ErrorConexion};
+use network::{CommunicationHandler, EnviarMensaje, ErrorConexion, MensajeRecibido, conectar};
 use std::collections::{HashMap, VecDeque};
 
 use crate::estacion::EstacionActor;
@@ -76,31 +83,28 @@ impl OperacionEnCurso {
     }
 
     fn a_entrada(&self, estacion_id: u32) -> EntradaLog {
-    match self {
-        OperacionEnCurso::Alquiler(m) => EntradaLog {
-            operacion_id: format!("alquiler-{}-{}", m.bici_id,
-                                  m.transaccion_id),
-            tipo: TipoEvento::Alquiler,
-            bici_id: m.bici_id,
-            usuario_id: m.usuario_id,
-            estacion_id,
-            timestamp: timestamp_secs(),
-            monto: Some(m.monto_preautorizado),
-        },
-        OperacionEnCurso::Devolucion(m) => EntradaLog {
-            operacion_id: format!("devolucion-{}-{}",
-                                  m.bici_id, m.transaccion_id),
-            tipo: TipoEvento::Devolucion,
-            bici_id: m.bici_id,
-            usuario_id: m.usuario_id,
-            estacion_id,
-            timestamp: timestamp_secs(),
-            monto: Some(0.0),
-        },
+        match self {
+            OperacionEnCurso::Alquiler(m) => EntradaLog {
+                operacion_id: format!("alquiler-{}-{}", m.bici_id, m.transaccion_id),
+                tipo: TipoEvento::Alquiler,
+                bici_id: m.bici_id,
+                usuario_id: m.usuario_id,
+                estacion_id,
+                timestamp: timestamp_secs(),
+                monto: Some(m.monto_preautorizado),
+            },
+            OperacionEnCurso::Devolucion(m) => EntradaLog {
+                operacion_id: format!("devolucion-{}-{}", m.bici_id, m.transaccion_id),
+                tipo: TipoEvento::Devolucion,
+                bici_id: m.bici_id,
+                usuario_id: m.usuario_id,
+                estacion_id,
+                timestamp: timestamp_secs(),
+                monto: Some(0.0),
+            },
+        }
     }
 }
-}
-
 
 /// Actor interno de la estación que gestiona toda comunicación externa.
 pub struct AdministradorRed {
@@ -122,7 +126,12 @@ pub struct AdministradorRed {
 }
 
 impl AdministradorRed {
-    pub fn new(addr_estacion: Addr<EstacionActor>, addr_banco: String, id_estacion: u32, coordinadores: Vec<String>) -> Self {
+    pub fn new(
+        addr_estacion: Addr<EstacionActor>,
+        addr_banco: String,
+        id_estacion: u32,
+        coordinadores: Vec<String>,
+    ) -> Self {
         let mut cola_pendientes = VecDeque::new();
         let almacen_local = AlmacenLocal::new(id_estacion).ok();
         if let Some(ref almacen) = almacen_local {
@@ -158,7 +167,10 @@ impl AdministradorRed {
                 destino: String::new(),
             });
         } else {
-            warn!("AdministradorRed: sin conexión al banco, no se puede enviar {}", tipo);
+            warn!(
+                "AdministradorRed: sin conexión al banco, no se puede enviar {}",
+                tipo
+            );
         }
     }
 
@@ -170,7 +182,10 @@ impl AdministradorRed {
                 destino: String::new(),
             });
         } else {
-            warn!("AdministradorRed: sin conexión al coordinador, no se puede enviar {}", tipo);
+            warn!(
+                "AdministradorRed: sin conexión al coordinador, no se puede enviar {}",
+                tipo
+            );
         }
     }
 }
@@ -184,7 +199,13 @@ impl Actor for AdministradorRed {
         let admin_red = ctx.address();
         actix::spawn(async move {
             info!("AdministradorRed: conectando al banco en {}", banco_addr);
-            match conectar(&banco_addr, admin_red.clone().recipient(), admin_red.clone().recipient()).await {
+            match conectar(
+                &banco_addr,
+                admin_red.clone().recipient(),
+                admin_red.clone().recipient(),
+            )
+            .await
+            {
                 Ok(handler) => {
                     admin_red.do_send(BancoConectado(handler));
                 }
@@ -202,17 +223,22 @@ impl actix::Message for BancoConectado {
     type Result = ();
 }
 
+/// Registra el handler de conexión al banco y procesa cobros pendientes.
 impl Handler<BancoConectado> for AdministradorRed {
     type Result = ();
 
     fn handle(&mut self, msg: BancoConectado, _ctx: &mut Self::Context) {
         self.handler_banco = Some(msg.0);
         self.conectado_banco = true;
-        info!("AdministradorRed: conectado al banco, {} cobros pendientes", self.cola_cobros.len());
+        info!(
+            "AdministradorRed: conectado al banco, {} cobros pendientes",
+            self.cola_cobros.len()
+        );
         self.procesar_cola_cobros();
     }
 }
 
+/// Conecta al líder del clúster de coordinadores.
 impl Handler<ConectarCoordinador> for AdministradorRed {
     type Result = ();
 
@@ -225,12 +251,21 @@ impl Handler<ConectarCoordinador> for AdministradorRed {
         let admin_red = ctx.address();
         actix::spawn(async move {
             info!("AdministradorRed: conectando al líder en {}", lider_addr);
-            match conectar(&lider_addr, admin_red.clone().recipient(), admin_red.clone().recipient()).await {
+            match conectar(
+                &lider_addr,
+                admin_red.clone().recipient(),
+                admin_red.clone().recipient(),
+            )
+            .await
+            {
                 Ok(handler) => {
                     admin_red.do_send(CoordinadorConectado(handler));
                 }
                 Err(e) => {
-                    warn!("AdministradorRed: no se pudo conectar al líder {}: {}", lider_addr, e);
+                    warn!(
+                        "AdministradorRed: no se pudo conectar al líder {}: {}",
+                        lider_addr, e
+                    );
                 }
             }
         });
@@ -243,6 +278,7 @@ impl actix::Message for CoordinadorConectado {
     type Result = ();
 }
 
+/// Registra el handler de conexión al coordinador y envía mensajes pendientes.
 impl Handler<CoordinadorConectado> for AdministradorRed {
     type Result = ();
 
@@ -257,6 +293,7 @@ impl Handler<CoordinadorConectado> for AdministradorRed {
     }
 }
 
+/// Maneja la pérdida de conexión con el coordinador o el banco.
 impl Handler<ErrorConexion> for AdministradorRed {
     type Result = ();
 
@@ -265,13 +302,22 @@ impl Handler<ErrorConexion> for AdministradorRed {
         if es_coordinador {
             self.handler_coordinador = None;
             self.conectado_coordinador = false;
-            log::warn!("AdministradorRed: conexión con coordinador perdida: {}", msg.error);
+            log::warn!(
+                "AdministradorRed: conexión con coordinador perdida: {}",
+                msg.error
+            );
 
             // Intentar reconectar con el primer coordinador para descubrir el nuevo líder
             let admin_red = ctx.address();
             if let Some(coord_addr) = self.coordinadores.first().cloned() {
                 actix::spawn(async move {
-                    match conectar(&coord_addr, admin_red.clone().recipient(), admin_red.recipient()).await {
+                    match conectar(
+                        &coord_addr,
+                        admin_red.clone().recipient(),
+                        admin_red.recipient(),
+                    )
+                    .await
+                    {
                         Ok(handler) => {
                             handler.do_send(EnviarMensaje {
                                 tipo: "QuienEsLider".to_string(),
@@ -281,7 +327,11 @@ impl Handler<ErrorConexion> for AdministradorRed {
                             log::info!("AdministradorRed: QuienEsLider enviado a {}", coord_addr);
                         }
                         Err(e) => {
-                            log::error!("AdministradorRed: no se pudo reconectar con {}: {}", coord_addr, e);
+                            log::error!(
+                                "AdministradorRed: no se pudo reconectar con {}: {}",
+                                coord_addr,
+                                e
+                            );
                         }
                     }
                 });
@@ -289,11 +339,15 @@ impl Handler<ErrorConexion> for AdministradorRed {
         } else {
             self.handler_banco = None;
             self.conectado_banco = false;
-            log::warn!("AdministradorRed: conexión con banco perdida: {}", msg.error);
+            log::warn!(
+                "AdministradorRed: conexión con banco perdida: {}",
+                msg.error
+            );
         }
     }
 }
 
+/// Despacha un mensaje TCP entrante (respuestas de pago, lock, vecinas).
 impl Handler<MensajeRecibido> for AdministradorRed {
     type Result = ();
 
@@ -307,13 +361,19 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                         return;
                     }
                 };
-                info!("AdministradorRed: RespuestaPago tx {} éxito={}", resp.transaccion_id, resp.exito);
+                info!(
+                    "AdministradorRed: RespuestaPago tx {} éxito={}",
+                    resp.transaccion_id, resp.exito
+                );
                 // Podría venir del online path (pendiente_pago) o del offline (cola_cobros)
                 match self.pendiente_pago.take() {
                     Some(operacion) => {
                         if !resp.exito {
-                            warn!("AdministradorRed: pago rechazado ({}), abortando bici {}",
-                                resp.mensaje, operacion.bici_id());
+                            warn!(
+                                "AdministradorRed: pago rechazado ({}), abortando bici {}",
+                                resp.mensaje,
+                                operacion.bici_id()
+                            );
                             return;
                         }
                         self.cola_pendientes.push_back(OperacionPendiente {
@@ -325,9 +385,15 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                     None => {
                         // Cobro desde cola_cobros (offline devolución)
                         self.cola_cobros.pop_front();
-                        info!("AdministradorRed: cobro pendiente procesado, {} restantes", self.cola_cobros.len());
+                        info!(
+                            "AdministradorRed: cobro pendiente procesado, {} restantes",
+                            self.cola_cobros.len()
+                        );
                         if !resp.exito {
-                            warn!("AdministradorRed: cobro falló ({}), reintentando", resp.mensaje);
+                            warn!(
+                                "AdministradorRed: cobro falló ({}), reintentando",
+                                resp.mensaje
+                            );
                         }
                         self.procesar_cola_cobros();
                     }
@@ -344,11 +410,13 @@ impl Handler<MensajeRecibido> for AdministradorRed {
                 }
             }
             "VecinasExistentes" => {
-                info!("AdministradorRed: recibidas {} vecinas existentes",
-                    match serde_json::from_str::<common::VecinasExistentes>(&msg.contenido) {
+                info!(
+                    "AdministradorRed: recibidas {} vecinas existentes",
+                    match serde_json::from_str::<VecinasExistentes>(&msg.contenido) {
                         Ok(v) => v.vecinas.len(),
                         Err(_) => 0,
-                    });
+                    }
+                );
             }
             otro => {
                 log::warn!("AdministradorRed: mensaje TCP desconocido '{}'", otro);
@@ -357,14 +425,14 @@ impl Handler<MensajeRecibido> for AdministradorRed {
     }
 }
 
+/// Registra un evento de robo de bicicleta y lo encola para su envío al coordinador.
 impl Handler<RegistrarRobo> for AdministradorRed {
     type Result = ();
 
     fn handle(&mut self, msg: RegistrarRobo, _ctx: &mut Self::Context) {
         info!(
             "AdministradorRed: robo recibido para bici {} (op: {}). Pendiente de envío al coordinador.",
-            msg.entrada.bici_id,
-            msg.entrada.operacion_id,
+            msg.entrada.bici_id, msg.entrada.operacion_id,
         );
 
         let op = OperacionPendiente {
@@ -372,10 +440,10 @@ impl Handler<RegistrarRobo> for AdministradorRed {
             reintentos: 0,
         };
 
-        if let Some(ref mut almacen) = self.almacen_local {
-            if let Ok(linea) = serde_json::to_string(&op) {
-                let _ = almacen.agregar_pendiente(&linea);
-            }
+        if let Some(ref mut almacen) = self.almacen_local
+            && let Ok(linea) = serde_json::to_string(&op)
+        {
+            let _ = almacen.agregar_pendiente(&linea);
         }
 
         self.cola_pendientes.push_back(op);
@@ -386,11 +454,15 @@ impl Handler<RegistrarRobo> for AdministradorRed {
     }
 }
 
+/// Inicia el flujo completo de alquiler (preautorización + solicitud de lock).
 impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
     type Result = ();
 
     fn handle(&mut self, msg: SolicitarAlquilerCompleto, _ctx: &mut Self::Context) {
-        info!("AdministradorRed: iniciando flujo de alquiler para bici {}", msg.bici_id);
+        info!(
+            "AdministradorRed: iniciando flujo de alquiler para bici {}",
+            msg.bici_id
+        );
         if self.conectado_banco && self.handler_banco.is_some() {
             // Modo online: enviar preautorización al banco
             let json = match serde_json::to_string(&PreautorizarPago {
@@ -407,7 +479,10 @@ impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
             self.pendiente_pago = Some(OperacionEnCurso::Alquiler(msg));
         } else {
             // Modo offline: encolar directamente, saltando preautorización
-            info!("AdministradorRed: modo offline, encolando alquiler bici {} sin preautorizar", msg.bici_id);
+            info!(
+                "AdministradorRed: modo offline, encolando alquiler bici {} sin preautorizar",
+                msg.bici_id
+            );
             self.cola_pendientes.push_back(OperacionPendiente {
                 nueva_entrada: OperacionEnCurso::Alquiler(msg).a_entrada(self.id_estacion),
                 reintentos: 0,
@@ -419,11 +494,15 @@ impl Handler<SolicitarAlquilerCompleto> for AdministradorRed {
     }
 }
 
+/// Inicia el flujo completo de devolución (cobro + solicitud de lock).
 impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
     type Result = ();
 
     fn handle(&mut self, msg: SolicitarDevolucionCompleto, _ctx: &mut Self::Context) {
-        info!("AdministradorRed: iniciando flujo de devolución para bici {}", msg.bici_id);
+        info!(
+            "AdministradorRed: iniciando flujo de devolución para bici {}",
+            msg.bici_id
+        );
         if self.conectado_banco && self.handler_banco.is_some() {
             let json = match serde_json::to_string(&CobrarPago {
                 transaccion_id: 0,
@@ -438,7 +517,10 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
             self.pendiente_pago = Some(OperacionEnCurso::Devolucion(msg));
         } else {
             // Modo offline: encolar cobro pendiente + operación
-            info!("AdministradorRed: modo offline, encolando devolución bici {} (cobro pendiente)", msg.bici_id);
+            info!(
+                "AdministradorRed: modo offline, encolando devolución bici {} (cobro pendiente)",
+                msg.bici_id
+            );
             self.cola_cobros.push_back(CobroPendiente {
                 transaccion_id: 0,
                 monto_final: 0.0,
@@ -452,18 +534,21 @@ impl Handler<SolicitarDevolucionCompleto> for AdministradorRed {
     }
 }
 
+/// Envía un mensaje al líder, o lo encola si no hay conexión activa.
 impl Handler<EnviarAlLider> for AdministradorRed {
     type Result = ();
 
     fn handle(&mut self, msg: EnviarAlLider, _ctx: &mut Self::Context) {
-        if self.conectado_coordinador && self.handler_coordinador.is_some(){
+        if self.conectado_coordinador && self.handler_coordinador.is_some() {
             self.enviar_al_coordinador(&msg.tipo, msg.contenido);
         } else {
-            self.mensajes_pendientes_lider.push_back((msg.tipo, msg.contenido));
+            self.mensajes_pendientes_lider
+                .push_back((msg.tipo, msg.contenido));
         }
     }
 }
 
+/// Alterna la conexión simulada con el banco y el coordinador.
 impl Handler<ToggleConexion> for AdministradorRed {
     type Result = ();
 
@@ -473,9 +558,19 @@ impl Handler<ToggleConexion> for AdministradorRed {
             let admin_red = ctx.address();
             actix::spawn(async move {
                 info!("AdministradorRed: reconectando al banco en {}", banco_addr);
-                match conectar(&banco_addr, admin_red.clone().recipient(), admin_red.clone().recipient()).await {
-                    Ok(handler) => { admin_red.do_send(BancoConectado(handler)); }
-                    Err(e) => { warn!("AdministradorRed: error reconectando al banco: {}", e); }
+                match conectar(
+                    &banco_addr,
+                    admin_red.clone().recipient(),
+                    admin_red.clone().recipient(),
+                )
+                .await
+                {
+                    Ok(handler) => {
+                        admin_red.do_send(BancoConectado(handler));
+                    }
+                    Err(e) => {
+                        warn!("AdministradorRed: error reconectando al banco: {}", e);
+                    }
                 }
             });
             if let Some(ref lider_addr) = self.addr_lider.clone() {
@@ -483,9 +578,19 @@ impl Handler<ToggleConexion> for AdministradorRed {
                 let lider = lider_addr.clone();
                 actix::spawn(async move {
                     info!("AdministradorRed: reconectando al líder en {}", lider);
-                    match conectar(&lider, admin_red.clone().recipient(), admin_red.clone().recipient()).await {
-                        Ok(handler) => { admin_red.do_send(CoordinadorConectado(handler)); }
-                        Err(e) => { warn!("AdministradorRed: error reconectando al líder: {}", e); }
+                    match conectar(
+                        &lider,
+                        admin_red.clone().recipient(),
+                        admin_red.clone().recipient(),
+                    )
+                    .await
+                    {
+                        Ok(handler) => {
+                            admin_red.do_send(CoordinadorConectado(handler));
+                        }
+                        Err(e) => {
+                            warn!("AdministradorRed: error reconectando al líder: {}", e);
+                        }
                     }
                 });
             }
@@ -495,11 +600,14 @@ impl Handler<ToggleConexion> for AdministradorRed {
             self.handler_banco = None;
             self.conectado_coordinador = false;
             self.conectado_banco = false;
-            info!("AdministradorRed: SIMULANDO DESCONEXIÓN — handlers liberados, tráfico bloqueado");
+            info!(
+                "AdministradorRed: SIMULANDO DESCONEXIÓN — handlers liberados, tráfico bloqueado"
+            );
         }
     }
 }
 
+/// Muestra el estado actual de las conexiones de red por consola.
 impl Handler<MostrarEstadoRed> for AdministradorRed {
     type Result = ();
 
@@ -508,9 +616,15 @@ impl Handler<MostrarEstadoRed> for AdministradorRed {
         info!("  ADMINISTRADOR RED — ESTADO");
         info!("  Conectado coordinador: {}", self.conectado_coordinador);
         info!("  Conectado banco: {}", self.conectado_banco);
-        info!("  Cola pendientes (lock log): {}", self.cola_pendientes.len());
+        info!(
+            "  Cola pendientes (lock log): {}",
+            self.cola_pendientes.len()
+        );
         info!("  Cola cobros: {}", self.cola_cobros.len());
-        info!("  Mensajes pendientes líder: {}", self.mensajes_pendientes_lider.len());
+        info!(
+            "  Mensajes pendientes líder: {}",
+            self.mensajes_pendientes_lider.len()
+        );
         info!("  Líder actual: {:?}", self.addr_lider);
         info!("============================================");
     }
@@ -535,7 +649,10 @@ impl AdministradorRed {
                     },
                     destino: String::new(),
                 });
-                info!("AdministradorRed: solicitando lock para operación {}", op_id);
+                info!(
+                    "AdministradorRed: solicitando lock para operación {}",
+                    op_id
+                );
                 return;
             }
         }
@@ -565,30 +682,42 @@ impl AdministradorRed {
 
     fn handle_respuesta_lock_log(&mut self, msg: RespuestaLockLog) {
         if msg.otorgado {
-            info!("AdministradorRed: lock otorgado para operación {}", msg.operacion_id);
+            info!(
+                "AdministradorRed: lock otorgado para operación {}",
+                msg.operacion_id
+            );
             if let Some(op) = self.cola_pendientes.pop_front() {
-                if let Some(ref mut almacen) = self.almacen_local {
-                    if let Ok(linea) = serde_json::to_string(&op) {
-                        let _ = almacen.remover_pendiente(&linea);
-                    }
+                if let Some(ref mut almacen) = self.almacen_local
+                    && let Ok(linea) = serde_json::to_string(&op)
+                {
+                    let _ = almacen.remover_pendiente(&linea);
                 }
-                self.enviar_al_coordinador("LiberarLockLog", match serde_json::to_string(&LiberarLockLog {
-                    estacion_id: self.id_estacion,
-                    operacion_id: msg.operacion_id.clone(),
-                    estado_actualizado: msg.estado_actual.clone(),
-                    nueva_entrada: op.nueva_entrada,
-                }) {
-                    Ok(s) => s,
-                    Err(_) => String::new(),
-                });
+                self.enviar_al_coordinador(
+                    "LiberarLockLog",
+                    match serde_json::to_string(&LiberarLockLog {
+                        estacion_id: self.id_estacion,
+                        operacion_id: msg.operacion_id.clone(),
+                        estado_actualizado: msg.estado_actual.clone(),
+                        nueva_entrada: op.nueva_entrada,
+                    }) {
+                        Ok(s) => s,
+                        Err(_) => String::new(),
+                    },
+                );
             }
         } else {
-            info!("AdministradorRed: lock no disponible para operación {}, encolado", msg.operacion_id);
+            info!(
+                "AdministradorRed: lock no disponible para operación {}, encolado",
+                msg.operacion_id
+            );
         }
     }
 
     fn handle_lock_liberado(&mut self, msg: LockLiberado) {
-        info!("AdministradorRed: lock liberado para operación {}, éxito={}", msg.operacion_id, msg.exito);
+        info!(
+            "AdministradorRed: lock liberado para operación {}, éxito={}",
+            msg.operacion_id, msg.exito
+        );
         self.procesar_cola_pendientes();
     }
 }

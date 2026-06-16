@@ -1,10 +1,14 @@
-use common::{timestamp_secs, EntradaLog, EstadoBici, EstadoBicicleta, EstadoSlot, InfoPrestamo, RespuestaOperacion, TipoEvento};
-use std::collections::HashMap;
+use common::{
+    messages::RespuestaOperacion,
+    timestamp_secs,
+    types::{EntradaLog, EstadoBici, EstadoBicicleta, EstadoSlot, InfoPrestamo, TipoEvento},
+};
 use log::{error, info, warn};
 use rand::Rng;
+use std::collections::HashMap;
 
-use crate::error::EstacionError;
 use super::EstacionActor;
+use crate::error::EstacionError;
 
 impl EstacionActor {
     /// Procesa un alquiler: valida el slot, libera la bici y registra el préstamo.
@@ -47,13 +51,16 @@ impl EstacionActor {
                 let now = timestamp_secs();
                 let transaccion_id = format!("{}-{}-{}", usuario_id, bici_id, now);
                 let monto_preautorizado = rand::thread_rng().gen_range(1.0..50.0);
-                self.bicicletas_prestadas.insert(bici_id, InfoPrestamo {
-                    usuario_id,
-                    timestamp_inicio: now,
-                    estacion_origen_id: self.id,
-                    monto_preautorizado,
-                    transaccion_id: transaccion_id.clone(),
-                });
+                self.bicicletas_prestadas.insert(
+                    bici_id,
+                    InfoPrestamo {
+                        usuario_id,
+                        timestamp_inicio: now,
+                        estacion_origen_id: self.id,
+                        monto_preautorizado,
+                        transaccion_id: transaccion_id.clone(),
+                    },
+                );
                 info!(
                     "Estación {}: bici {} alquilada por usuario {} (tx: {})",
                     self.id, bici_id, usuario_id, transaccion_id
@@ -143,16 +150,16 @@ impl EstacionActor {
             );
             return;
         }
- 
+
         const OCHO_HORAS: u64 = 8u64 * 3600;
- 
+
         let robos: Vec<(u32, InfoPrestamo)> = self
             .bicicletas_prestadas
             .iter()
             .filter(|(_, prestamo)| ahora.saturating_sub(prestamo.timestamp_inicio) > OCHO_HORAS)
             .map(|(bici_id, prestamo)| (*bici_id, prestamo.clone()))
             .collect();
- 
+
         for (bici_id, prestamo) in robos {
             warn!(
                 "Estación {}: posible robo detectado para bici {} (usuario {}, hace {} min)",
@@ -161,7 +168,7 @@ impl EstacionActor {
                 prestamo.usuario_id,
                 ahora.saturating_sub(prestamo.timestamp_inicio) / 60,
             );
- 
+
             let mut estado_actualizado = HashMap::new();
             estado_actualizado.insert(
                 bici_id,
@@ -173,7 +180,7 @@ impl EstacionActor {
                     timestamp_ultimo_evento: ahora,
                 },
             );
- 
+
             let entrada = EntradaLog {
                 operacion_id: format!("robo-{}-{}", bici_id, prestamo.timestamp_inicio),
                 tipo: TipoEvento::RoboDetectado,
@@ -183,7 +190,7 @@ impl EstacionActor {
                 timestamp: ahora,
                 monto: None,
             };
- 
+
             if let Some(ref admin_red) = self.addr_admin_red {
                 admin_red.do_send(crate::administrador_red::RegistrarRobo {
                     estado_actualizado,
@@ -195,7 +202,7 @@ impl EstacionActor {
                     self.id, bici_id
                 );
             }
- 
+
             self.bicicletas_prestadas.remove(&bici_id);
         }
     }

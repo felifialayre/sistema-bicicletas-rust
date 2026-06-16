@@ -1,5 +1,8 @@
 use actix::{Actor, Addr, Context, Handler};
-use common::{AsegurarSlot, BicicletaDetectada, EstadoSlot, LiberarSlot, SlotLiberado, SlotListo};
+use common::{
+    messages::{AsegurarSlot, BicicletaDetectada, LiberarSlot, SlotLiberado, SlotListo},
+    types::EstadoSlot,
+};
 
 use crate::estacion::EstacionActor;
 

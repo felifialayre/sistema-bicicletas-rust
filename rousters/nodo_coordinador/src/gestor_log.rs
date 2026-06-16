@@ -1,6 +1,7 @@
 use actix::{Actor, Context, Handler, Message, MessageResult};
 use common::{
-    timestamp_secs, EntradaLog, EstadoBici, EstadoBicicleta, LockHolder, TipoEvento,
+    timestamp_secs,
+    types::{EntradaLog, EstadoBici, EstadoBicicleta, LockHolder, TipoEvento},
 };
 use log::info;
 use std::collections::{HashMap, VecDeque};
@@ -152,12 +153,21 @@ impl Handler<OtorgarLock> for GestorLog {
 
     fn handle(&mut self, msg: OtorgarLock, _: &mut Context<Self>) -> Self::Result {
         if self.lock_holder.is_some() {
-            info!("GestorLog: lock ocupado, encolando estación {} (op {})", msg.estacion_id, msg.operacion_id);
-            self.cola_espera.push_back((msg.estacion_id, msg.operacion_id));
+            info!(
+                "GestorLog: lock ocupado, encolando estación {} (op {})",
+                msg.estacion_id, msg.operacion_id
+            );
+            self.cola_espera
+                .push_back((msg.estacion_id, msg.operacion_id));
             MessageResult(ResultadoOtorgar::Encolado)
         } else {
-            info!("GestorLog: lock otorgado a estación {} (op {})", msg.estacion_id, msg.operacion_id);
-            MessageResult(ResultadoOtorgar::Otorgado(self.otorgar_a(msg.estacion_id, msg.operacion_id)))
+            info!(
+                "GestorLog: lock otorgado a estación {} (op {})",
+                msg.estacion_id, msg.operacion_id
+            );
+            MessageResult(ResultadoOtorgar::Otorgado(
+                self.otorgar_a(msg.estacion_id, msg.operacion_id),
+            ))
         }
     }
 }
@@ -169,7 +179,9 @@ impl Handler<ProcesarLiberacion> for GestorLog {
 
     fn handle(&mut self, msg: ProcesarLiberacion, _: &mut Context<Self>) -> Self::Result {
         match &self.lock_holder {
-            Some(holder) if holder.estacion_id == msg.estacion_id && holder.operacion_id == msg.operacion_id => {}
+            Some(holder)
+                if holder.estacion_id == msg.estacion_id
+                    && holder.operacion_id == msg.operacion_id => {}
             _ => return MessageResult(ResultadoLiberacion::Ignorado),
         }
         self.estado_bicicletas = msg.estado_actualizado;
@@ -179,10 +191,12 @@ impl Handler<ProcesarLiberacion> for GestorLog {
         }
 
         self.log_operaciones.push(msg.nueva_entrada.clone());
-        info!("GestorLog: lock liberado por estación {} (op {}), evento {:?}, bici {}",
-            msg.estacion_id, msg.operacion_id, msg.nueva_entrada.tipo, msg.nueva_entrada.bici_id);
+        info!(
+            "GestorLog: lock liberado por estación {} (op {}), evento {:?}, bici {}",
+            msg.estacion_id, msg.operacion_id, msg.nueva_entrada.tipo, msg.nueva_entrada.bici_id
+        );
 
-        match self.cola_espera.pop_front(){
+        match self.cola_espera.pop_front() {
             None => {
                 self.lock_holder = None;
                 info!("GestorLog: cola vacía, lock libre");
@@ -190,7 +204,10 @@ impl Handler<ProcesarLiberacion> for GestorLog {
             }
             Some((estacion_id, operacion_id)) => {
                 let snapshot = self.otorgar_a(estacion_id, operacion_id.clone());
-                info!("GestorLog: otorgando lock al siguiente en cola: estación {} (op {})", estacion_id, operacion_id);
+                info!(
+                    "GestorLog: otorgando lock al siguiente en cola: estación {} (op {})",
+                    estacion_id, operacion_id
+                );
                 MessageResult(ResultadoLiberacion::Liberado(Some((estacion_id, snapshot))))
             }
         }
@@ -228,7 +245,7 @@ impl Handler<ImportarEntradas> for GestorLog {
 mod tests {
     use super::*;
     use actix::Actor;
-    use common::TipoEvento;
+    use common::types::TipoEvento;
 
     fn nuevo_gestor(nodo_id: u32) -> GestorLog {
         let _ = std::fs::remove_file(format!("log_coordinador_{}.jsonl", nodo_id));
@@ -251,7 +268,10 @@ mod tests {
     async fn otorga_si_esta_libre() {
         let gestor = nuevo_gestor(9001).start();
         let res = gestor
-            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .send(OtorgarLock {
+                estacion_id: 1,
+                operacion_id: "op1".into(),
+            })
             .await
             .unwrap();
         assert!(matches!(res, ResultadoOtorgar::Otorgado(_)));
@@ -261,11 +281,17 @@ mod tests {
     async fn encola_si_ya_esta_tomado() {
         let gestor = nuevo_gestor(9002).start();
         gestor
-            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .send(OtorgarLock {
+                estacion_id: 1,
+                operacion_id: "op1".into(),
+            })
             .await
             .unwrap();
         let res = gestor
-            .send(OtorgarLock { estacion_id: 2, operacion_id: "op2".into() })
+            .send(OtorgarLock {
+                estacion_id: 2,
+                operacion_id: "op2".into(),
+            })
             .await
             .unwrap();
         assert!(matches!(res, ResultadoOtorgar::Encolado));
@@ -275,7 +301,10 @@ mod tests {
     async fn liberar_sin_cola_deja_lock_libre() {
         let gestor = nuevo_gestor(9003).start();
         gestor
-            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .send(OtorgarLock {
+                estacion_id: 1,
+                operacion_id: "op1".into(),
+            })
             .await
             .unwrap();
         let res = gestor
@@ -294,11 +323,17 @@ mod tests {
     async fn liberar_con_cola_otorga_al_siguiente() {
         let gestor = nuevo_gestor(9004).start();
         gestor
-            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .send(OtorgarLock {
+                estacion_id: 1,
+                operacion_id: "op1".into(),
+            })
             .await
             .unwrap();
         gestor
-            .send(OtorgarLock { estacion_id: 2, operacion_id: "op2".into() })
+            .send(OtorgarLock {
+                estacion_id: 2,
+                operacion_id: "op2".into(),
+            })
             .await
             .unwrap();
         let res = gestor
@@ -320,7 +355,10 @@ mod tests {
     async fn liberacion_huerfana_se_ignora() {
         let gestor = nuevo_gestor(9005).start();
         gestor
-            .send(OtorgarLock { estacion_id: 1, operacion_id: "op1".into() })
+            .send(OtorgarLock {
+                estacion_id: 1,
+                operacion_id: "op1".into(),
+            })
             .await
             .unwrap();
         let res = gestor

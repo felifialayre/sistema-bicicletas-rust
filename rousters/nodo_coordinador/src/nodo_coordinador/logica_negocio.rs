@@ -1,6 +1,9 @@
 #![allow(clippy::manual_unwrap_or_default)]
 use actix::{AsyncContext, Context};
-use common::{Coordinador, Eleccion, EntradaLog, RolNodo};
+use common::{
+    messages::{Coordinador, Eleccion},
+    types::{EntradaLog, RolNodo},
+};
 use log::{info, warn};
 use network::{CommunicationHandler, EnviarMensaje};
 use std::time::Duration;
@@ -23,14 +26,18 @@ impl NodoCoordinador {
         self.esperando_oks.clear();
 
         // Enviar Eleccion a todos los vecinos con ID mayor
-        let mayores: Vec<(u32, &actix::Addr<CommunicationHandler>)> = self.nodos_vecinos
+        let mayores: Vec<(u32, &actix::Addr<CommunicationHandler>)> = self
+            .nodos_vecinos
             .iter()
             .filter(|(id, _)| **id > self.id)
             .map(|(id, h)| (*id, h))
             .collect();
 
         if mayores.is_empty() {
-            info!("Nodo {}: sin vecinos con ID mayor, soy el nuevo líder", self.id);
+            info!(
+                "Nodo {}: sin vecinos con ID mayor, soy el nuevo líder",
+                self.id
+            );
             self.convertirse_en_lider(ctx);
             return;
         }
@@ -53,8 +60,11 @@ impl NodoCoordinador {
         let _addr = ctx.address();
         ctx.run_later(TIMEOUT_ELECCION, move |act, _ctx| {
             if act.en_eleccion && !act.esperando_oks.is_empty() {
-                info!("Nodo {}: timeout de elección, {} nodos no respondieron. Me proclamo líder.",
-                    act.id, act.esperando_oks.len());
+                info!(
+                    "Nodo {}: timeout de elección, {} nodos no respondieron. Me proclamo líder.",
+                    act.id,
+                    act.esperando_oks.len()
+                );
                 act.esperando_oks.clear();
                 act.convertirse_en_lider(_ctx);
             }
@@ -66,7 +76,10 @@ impl NodoCoordinador {
         id_nodo_remitente: u32,
         ctx: &mut Context<Self>,
     ) {
-        info!("Nodo {}: recibo Elección de nodo {}", self.id, id_nodo_remitente);
+        info!(
+            "Nodo {}: recibo Elección de nodo {}",
+            self.id, id_nodo_remitente
+        );
 
         if id_nodo_remitente < self.id {
             // Responder Ok al remitente con nuestra identidad
@@ -85,7 +98,10 @@ impl NodoCoordinador {
     }
 
     pub(crate) fn manejar_ok_recibido(&mut self, id_nodo: u32) {
-        info!("Nodo {}: recibo Ok de nodo {} en elección", self.id, id_nodo);
+        info!(
+            "Nodo {}: recibo Ok de nodo {} en elección",
+            self.id, id_nodo
+        );
         self.esperando_oks.remove(&id_nodo);
         self.en_eleccion = false;
         // Otro nodo mayor responderá o ganará, detenemos la elección propia
@@ -104,7 +120,10 @@ impl NodoCoordinador {
         self.id_replica = self.nodos_vecinos.keys().max().copied();
         self.addr_replica = self.id_replica.and_then(|rid| {
             // busco addr de la réplica entre los vecinos
-            self.vecinos.iter().find(|(nid, _)| *nid == rid).map(|(_, addr)| addr.clone())
+            self.vecinos
+                .iter()
+                .find(|(nid, _)| *nid == rid)
+                .map(|(_, addr)| addr.clone())
         });
         match self.id_replica {
             Some(rid) => info!("Nodo {}: réplica designada -> nodo {}", self.id, rid),
@@ -123,7 +142,10 @@ impl NodoCoordinador {
         };
 
         for (nodo_id, handler) in &self.nodos_vecinos {
-            info!("Nodo {}: anunciando Coordinador a nodo {}", self.id, nodo_id);
+            info!(
+                "Nodo {}: anunciando Coordinador a nodo {}",
+                self.id, nodo_id
+            );
             handler.do_send(EnviarMensaje {
                 tipo: "Coordinador".to_string(),
                 contenido: payload.clone(),
@@ -174,7 +196,10 @@ impl NodoCoordinador {
         let gestor_log = match &self.gestor_log {
             Some(addr) => addr.clone(),
             None => {
-                warn!("Nodo {}: GestorLog no disponible, recuperación abortada", self.id);
+                warn!(
+                    "Nodo {}: GestorLog no disponible, recuperación abortada",
+                    self.id
+                );
                 return;
             }
         };
@@ -201,10 +226,7 @@ impl NodoCoordinador {
             info!("Nodo {}: sin vecinos, mergeando solo log propio", self.id);
             let gestor_log_clone = gestor_log.clone();
             actix::spawn(async move {
-                let log_propio = match gestor_log_clone
-                    .send(ObtenerLogCompleto)
-                    .await
-                {
+                let log_propio = match gestor_log_clone.send(ObtenerLogCompleto).await {
                     Ok(v) => v,
                     Err(_) => Vec::new(),
                 };
@@ -217,7 +239,10 @@ impl NodoCoordinador {
 
         ctx.run_later(TIMEOUT_RECOLECCION_LOGS, |act, _ctx| {
             if !act.vecinos_pendientes_log.is_empty() {
-                info!("Nodo {}: timeout de recolección expirado, forzando merge con lo que hay", act.id);
+                info!(
+                    "Nodo {}: timeout de recolección expirado, forzando merge con lo que hay",
+                    act.id
+                );
                 act.aplicar_merge_logs();
             }
         });
@@ -253,7 +278,10 @@ impl NodoCoordinador {
         self.vecinos_pendientes_log.remove(&nodo_id);
 
         if self.vecinos_pendientes_log.is_empty() {
-            info!("Nodo {}: todos los logs recibidos, aplicando merge", self.id);
+            info!(
+                "Nodo {}: todos los logs recibidos, aplicando merge",
+                self.id
+            );
             self.aplicar_merge_logs();
         }
     }
@@ -267,7 +295,8 @@ impl NodoCoordinador {
             }
         };
 
-        let logs_vecinos: Vec<Vec<EntradaLog>> = self.logs_recibidos_vecinos.values().cloned().collect();
+        let logs_vecinos: Vec<Vec<EntradaLog>> =
+            self.logs_recibidos_vecinos.values().cloned().collect();
 
         if !self.vecinos_pendientes_log.is_empty() {
             warn!(
@@ -280,10 +309,7 @@ impl NodoCoordinador {
         self.vecinos_pendientes_log.clear();
 
         actix::spawn(async move {
-            let log_propio = match gestor_log
-                .send(ObtenerLogCompleto)
-                .await
-            {
+            let log_propio = match gestor_log.send(ObtenerLogCompleto).await {
                 Ok(v) => v,
                 Err(_) => Vec::new(),
             };

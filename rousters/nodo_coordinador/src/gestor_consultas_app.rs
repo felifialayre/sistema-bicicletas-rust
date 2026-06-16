@@ -1,5 +1,5 @@
 use actix::{Actor, Addr, Context, Handler, ResponseFuture};
-use common::{ConsultarDisponibilidadCercana, RespuestaDisponibilidadCercana};
+use common::messages::{ConsultarDisponibilidadCercana, RespuestaDisponibilidadCercana};
 
 use crate::gestor_registro::GestorRegistro;
 
@@ -31,15 +31,19 @@ impl Actor for GestorConsultasApp {
 impl Handler<ConsultarDisponibilidadCercana> for GestorConsultasApp {
     type Result = ResponseFuture<RespuestaDisponibilidadCercana>;
 
-    fn handle(&mut self, msg: ConsultarDisponibilidadCercana, _ctx: &mut Self::Context) -> Self::Result {
+    fn handle(
+        &mut self,
+        msg: ConsultarDisponibilidadCercana,
+        _ctx: &mut Self::Context,
+    ) -> Self::Result {
         let addr_registro = self.addr_gestor_registro.clone();
 
         Box::pin(async move {
             match addr_registro.send(msg).await {
                 Ok(respuesta) => respuesta,
-                Err(_) => {
-                    RespuestaDisponibilidadCercana { estaciones: Vec::new() }
-                }
+                Err(_) => RespuestaDisponibilidadCercana {
+                    estaciones: Vec::new(),
+                },
             }
         })
     }
@@ -48,27 +52,39 @@ impl Handler<ConsultarDisponibilidadCercana> for GestorConsultasApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use actix::Actor;
     use crate::gestor_registro::{GestorRegistro, RegistrarEstacion};
-    use common::{Coordenadas, ConsultarDisponibilidadCercana};
+    use actix::Actor;
+    use common::{messages::ConsultarDisponibilidadCercana, types::Coordenadas};
 
     #[actix_rt::test]
     async fn test_delegacion_asincronica_consultas() {
         let registro = GestorRegistro::new(5.0).start();
 
-        registro.send(RegistrarEstacion {
-            estacion_id: 99,
-            coordenadas: Coordenadas { latitud: -34.6037, longitud: -58.3816 },
-            addr_tcp: "127.0.0.1:9090".to_string(),
-        }).await.unwrap();
+        registro
+            .send(RegistrarEstacion {
+                estacion_id: 99,
+                coordenadas: Coordenadas {
+                    latitud: -34.6037,
+                    longitud: -58.3816,
+                },
+                addr_tcp: "127.0.0.1:9090".to_string(),
+            })
+            .await
+            .unwrap();
 
         let consultas_app = GestorConsultasApp::new(registro.clone()).start();
 
-        let respuesta = consultas_app.send(ConsultarDisponibilidadCercana {
-            usuario_id: 42,
-            coordenadas: Coordenadas { latitud: -34.6037, longitud: -58.3816 },
-            radio_km: 2.0,
-        }).await.unwrap();
+        let respuesta = consultas_app
+            .send(ConsultarDisponibilidadCercana {
+                usuario_id: 42,
+                coordenadas: Coordenadas {
+                    latitud: -34.6037,
+                    longitud: -58.3816,
+                },
+                radio_km: 2.0,
+            })
+            .await
+            .unwrap();
 
         assert_eq!(respuesta.estaciones.len(), 1);
         assert_eq!(respuesta.estaciones[0].estacion_id, 99);
